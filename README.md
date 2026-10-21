@@ -1,7 +1,7 @@
 # Grind Advisor
 
-**Your next grind setting, after every espresso. Read-only, nothing to type.**
-Version 3.24.0 · a plugin for the Decent DE1app · by Blastize
+**Your next grind setting, after every espresso. Never edits your shots, nothing to type.**
+Version 3.31.4 · a plugin for the Decent DE1app · by Blastize
 
 ![After the shot: the recommended next grind on a glass card over the Lumen home screen](docs/popup_glass.png)
 
@@ -37,14 +37,78 @@ Copy the folder to `de1plus/plugins/GrindAdvisor/`, restart the app, enable **Gr
 
 ## Safety
 
-Reads your shots from SDB and never writes to it. History files are never touched. The one button that causes a write, Advanced > Recalculate from history, asks SDB to resync its own database.
+Reads your shots from SDB and never writes to it. History files are never touched. The one button that causes a write, Advanced > Recalculate from history, asks SDB to resync its own database (ShotHistoryEditor asks for the same resync through Grind Advisor after an edit or delete). Advanced > Grinder recalibrated saves only Grind Advisor's own settings.
+
+Grind Advisor writes two files of its own, both in `plugins/GrindAdvisor/` under the app's data folder (`[data_directory]` on new cores, the app folder on older ones): its settings (saved by the app) and `last_recommendation.tdb`, the recommendation for your newest espresso (usually the last popup's numbers; since v3.31.3 it can also be saved quietly when Grind Advisor starts), so a restart neither loses the tile nor pops the same shot twice.
+
+Disable it under Extensions and it stops a moment later (at the app's next idle), without needing a restart itself: its traces come off, no popup opens (Lumen's buttons show a short "Grind Advisor is disabled" note instead) and `last_recommendation.tdb` is never written. Two things stay until a restart and do nothing meanwhile: the app's after-shot listener, which can't be removed, and Grind Advisor's own watcher on the enabled-plugins list, which is how it notices the change. Enable it again and the traces come back. (The app's Settings > Ok still asks you to restart after any Extensions change.) Shots you pulled while it was off are not popped afterwards, after a re-enable, a first enable or a restart; the newest of them quietly becomes the saved recommendation, so Lumen's tile shows it. One exception: with visualizer_upload on, SDB records a shot only when its upload ends (up to about half a minute), so a shot that finished just before you re-enable may still pop once.
 
 <details>
 <summary><b>Full reference and version notes</b></summary>
 
 ## Reference
 
-Current plugin version: **v3.24.0**: one way of writing, and a next step
+Current plugin version: **v3.31.4**: the release of the de1app review work
+(v3.30.0 to v3.31.3): source comments and wording, the settings page's
+subtitle now says "Never edits your shots." instead of "Read-only.",
+behaviour as v3.31.3, and fresh screenshots from the current version.
+Previous (v3.31.3): when Grind Advisor starts or is
+re-enabled and its saved recommendation is not for your newest espresso (for
+example one you pulled while it was off), the newest one's recommendation is
+saved quietly (no popup), so Lumen's tile and Shot analysis show it straight
+away. Rinses, flushes, cleaning, steam, hot water and very short shots are
+never used.
+Previous (v3.31.2): at every start (app start, or the first enable in a
+session) it marks the newest shot as already shown, so a shot pulled while it
+was off no longer pops on the first flush or rinse.
+Previous (v3.31.1): the same after a re-enable in the same session; a
+ShotHistoryEditor edit made while it is disabled drops the per-bag numbers of
+the other bags (the loaded bag keeps its saved recommendation until the next
+shot or a Recalculate).
+Previous (v3.31.0): disabling Grind Advisor takes its traces
+off a moment after the toggle (the app calls nothing on disable, so it
+watches the enabled list itself) and puts them back on re-enable; while disabled it
+opens no popup and never writes last_recommendation.tdb (the after-shot
+listener stays and does nothing). The upload hook needs visualizer_upload
+enabled. Two never-used fallback hooks are gone.
+Previous (v3.30.0): data paths, after the de1app review
+(PR #370). Grind Advisor asks SDB where its database is
+(`::plugins::SDB::db_path`) and reads it through SDB's own connection; it no
+longer scans folders for database files. `last_recommendation.tdb` and the
+deleted-shot check follow the app's data folder (`[data_directory]`, or
+`[homedir]` on cores without it: the same files as before on Android).
+Diagnostics now opens with an "SDB source:" line. Recommendations are
+unchanged.
+Previous (v3.29.0): the start estimate no longer uses
+origin. A new bag's "Start ~X" never depends on the country or region its
+name or notes mention: it comes from the same coffee, the same roaster, or
+else your recent bags on today's dial, exactly as in v3.27.0. The 3.28.0
+same-origin step is removed (owner decision).
+Previous (v3.28.0, removed in v3.29.0): a new bag started from coffees of
+the same origin.
+Previous (v3.27.0): a choke is never "a few seconds slow",
+and repeats are averaged. When a shot chokes (1.3 g of 38 g, stopped at
+34.6 s), its stop time is not a measurement: it now counts as at least twice
+your target time (less the share it did deliver), so the next grind moves
+about 4-5 steps coarser instead of 1 (Goji: 7.9 -> 12.4, was 9.0). When you
+pull the same grind twice in a row, the next grind comes from the average of
+those shots, not the newest alone (13.0 at 28.6 s and 47.6 s -> 14.7, was
+16.2), and if they ran 10 s or more apart the popup adds "Same grind ran
+28.6 s and 47.6 s: check puck prep". History still shows each shot's own time.
+Previous (v3.26.0): new bags start on today's dial. When
+you re-index the grinder (the numbers move, the burrs do not), tell Grind
+Advisor once: **Advanced > Shot data > Grinder recalibrated**, pick the last
+shot on the old dial and how far the numbers moved. A new bag's "Start ~X"
+then reads every older bag on today's dial, and aims about 2 s finer than the
+middle of them, so the first shot is less likely to gush. Your history is
+not changed. See "After a grinder recalibration" below.
+Previous (v3.25.0): a choked shot counts. When almost
+nothing comes out of a long shot (2.1 g of 38 g in 50 s), the popup says so
+first, "Choked: only 2.1 g of 38 g in 50.1 s, go coarser", and so do
+Lumen's tile and the History card. Grind Advisor then never sends you back to
+that grind, or finer, on that bag. The choke still is not used as a shot
+time; see "When a shot chokes" below.
+Previous (v3.24.0): one way of writing, and a next step
 under Confidence. Every title, button and label is in sentence case, as Lumen
 and the other plugins write them: **Shot settings**, **Bag stats**, **History
 display options** (Set grind, Recommended grind, Recommendation reason, Set
@@ -463,6 +527,77 @@ regression positions since 2026-06-28, exactly the two Bam Bam ones are out
 of reach (7.6 and 10.3 s short at grind 0); no other bag is. The popup line
 and Lumen's tile follow in the next passes.
 
+## When a shot chokes (v3.25.0)
+
+Hai Goji Hambela's first shot at 4.2 ran 50.1 s and gave 2.1 g of a 38 g
+yield: the puck barely let water through and the shot was stopped. Its 50.1 s
+is when it was stopped, not how long 38 g would have taken. Grind Advisor left
+it out as an outlier (2.1 g is far from 38 g) and only used it when the bag had
+nothing else, so it never learned that 4.2 chokes: a later fast shot could send
+the next grind straight back to it.
+
+A shot is a **choke** when the cup holds more than 2 g less than the set yield,
+and either under half of it or less than the dose (1:1, your Ratio minimum),
+after running at least your target time. A short yield you asked for (set
+20 g, 20 g out, or a ristretto set below 1:1) is never one.
+
+* The popup, Lumen's tile and the toast lead with it: "Choked: only 2.1 g of
+  38 g in 50.1 s, go coarser". History's card reads "50.1 s (choked: 2.1 g of
+  38 g)".
+* The choke stays out of the shot count, the slope and the fit.
+* On that bag, the next grind is never the choked grind or finer. When the
+  1-shot, 2-shot or fitted answer lands there, it goes halfway from the choke
+  to the finest grind that flowed (ran fast or on target); with no such shot,
+  it steps from the choke as a first shot does: `(time − target) / 3.0 × 0.5`,
+  the rule that took Coffee Collective Reshad from a 5.5 choke to 25.6 s at
+  9.2. A choke at 4.2 followed by a 9 s gusher at 6.0 now gives 5.1 (it gave
+  2.8, back past the choke).
+* A choke finer than a shot that ran to its yield is not the grind's fault
+  (puck prep, a double dose) and sets no limit.
+* **Why?** gets a "Choke" row ("next stays coarser than 4.2 (2.1g of 38g in
+  50.1s at 4.2)"), **Calculation details** a "Choke:" line.
+
+For skins: two new keys, read with `dict exists` (a recommendation saved before
+3.25.0 has neither). `choke_floor` is the coarsest choked grind still in force
+on the bag. `choke` is `{grind time yield set_yield cur held how toward}`:
+`cur 1` when the shot itself choked, `held 1` when the limit moved `next`
+(`how` bisect or step, `toward` the grind it went halfway to). `plain`
+carries `choke` ("Choked: only ..." or ""). `reason`, the five method names
+and `confidence_band` are unchanged.
+
+Read-only backtest (tools/backtest_reach.py on a copy of shots.db pulled
+2026-10-15): all 198 recommendations and 17 Bag stats lines identical to
+3.24.0. Two shots are chokes, Goji at 4.2 and Reshad at 5.5, and the limit
+never had to move a recommendation in your history.
+
+### How long a choke counts (v3.27.0)
+
+Goji's second choke, at 7.9, gave 1.3 g and was stopped at 34.6 s. The 3.26.0
+step read that as a 38 g shot 6.6 s slow and answered 9.0, one step from a
+grind that barely dripped; the bag ran 28.6 s at 13.0. A choke's stop time is
+only a lower bound, so the step now reads a choke as at least
+`target × (2 − delivered share)`: a cup with almost nothing in it counts as
+twice your target time, a third of a cup about 1.7 times, and a choke that
+already ran longer keeps its own time. Goji 7.9 → 12.4, Goji 4.2 → 8.6;
+Reshad's 13.9 g choke keeps its 50.1 s and its 9.2. **Why?** says "counted as
+55s". The choke is still never a shot in the fit.
+
+### Repeats at one grind (v3.27.0)
+
+Pull the same grind twice in a row and the next grind comes from the average
+of those shots, the first-shot step from that mean, not from the newest shot
+alone: Goji at 13.0 ran 28.6 s, then 47.6 s, and 3.26.0 answered 16.2 from the
+47.6 s; now 14.7 from the 38 s average. A newest shot that ran on target is
+never pulled away by older ones. The popup says "38 s on average over 2 shots
+at 13.0, against a 28 s target", and when the newest shot sits 10 s or more
+from the others, "Same grind ran 28.6 s and 47.6 s: check puck prep". History
+still lists each shot's own time, with the verdict on the average:
+"47.6 s (avg 38 s: 10 s slow)". Why? shows a "Shot average" row. New key
+`same_grind` `{grind count mean times raw}`.
+Backtest on the 2026-10-16 pull: 19 of 201 recommendations move; for the 16
+whose bag has a settled ideal, the average miss falls from 0.94 to 0.45 steps
+(all 191 scored: 0.57 to 0.53).
+
 ## After editing a shot — Recalculate from history (v3.9.0)
 
 **Advanced → Shot data → Recalculate from history.**
@@ -494,16 +629,97 @@ automatic behaviour because the resync rescans your whole history folder.
 Pulling a new shot on the bag also brings everything back in step, since that
 recomputes and re-saves in the normal way.
 
+## After a grinder recalibration — Grinder recalibrated (v3.26.0)
+
+**Advanced → Shot data → Grinder recalibrated.**
+
+Re-indexing a grinder moves every number on the dial: after the owner's Niche
+re-index of 1 Oct 2026, the burr gap that read 3.9 reads 8.9. Bags pulled
+before it are still right for themselves, but a new bag's starting estimate
+compares bags, and a median of old and new numbers lands on neither dial (Hai
+Goji Hambela got "Start ~4.2" from four old-dial bags and two new ones, and
+choked). Log the recalibration instead:
+
+- **Last shot on the old dial**: Earlier / Later walk your shots, newest first.
+- **Dial moved by**: the new reading minus the old one for the same grind,
+  -20 to +20 in 0.1 steps, or **Not sure**.
+- **Save** only lights up when something changed; **Remove** asks for a second
+  tap; **Back** saves nothing. The pager steps through the logged entries and
+  a new one.
+
+What it changes: only the new-bag starting estimate. Every shot up to the
+logged one counts with the jump added (`g + D` for every recalibration after
+the shot); History, Bag stats, SDB, your `.shot` files and every bag's own
+recommendation read the dial as recorded. With **Not sure**, Grind Advisor
+measures the jump from bags you pulled on both sides of it (a common-slope
+fit, gushers, plateau pairs, outliers and chokes left out; the median over
+those bags); when there is none, it leaves the older bags out, and if nothing
+is left the popup says the start is unknown and suggests one shot of a bag you
+know. **Never hand-edit grinds in history for a re-index**: log it here.
+
+The owner's own 2026-10-01 re-index ships as the default entry (the last
+old-dial shot is the 27 Sep 17:38 Las Brumas shot, +5.0; Bam Bam's and Geisha
+Letty's earlier shots had already been edited by hand, so the entry sits
+before them). It applies only while the setting has never been saved and only
+when that exact shot is in your SDB, so on any other install it does nothing.
+
+The study behind it (2026-10-15, read-only on a copy of shots.db): putting
+every bag on one dial cut the starting estimate's error from 3.70 to 2.43
+steps with no choke-risk miss; aiming 2 s finer than the median cut the
+simulated shots to target from about 4.8 toward 3.5; fancier models were not
+significantly better. Goji would have started at 7.9 (median 8.2), not 4.2.
+
+## A new bag from a known origin — same origin (v3.28.0, removed in v3.29.0)
+
+**Removed in v3.29.0** (owner decision: grind estimation is not based on
+country or origin at all). Kept here as history; none of it applies now.
+
+A new bag has no shots, so its "Start ~X" is borrowed from bags you already
+dialled in. Before 3.28.0 that meant the same coffee, the same roaster, or else
+the middle of your six most recent bags. Coffees from one place often grind
+alike, so now there is one more step before "all your bags": **bags from the
+same country**, when they agree.
+
+- Where a bag grew is read from its **bean name and notes**: a country or a
+  well-known region (Ethiopia, Guji, Hambela, Jimma, Daye Bensa, Yirgacheffe,
+  Colombia, Huila, Peru, El Salvador, Brazil, India, Kenya ...). Flavour words
+  never count ("goji berry", "Brazil nut"), nor do varietals (Bourbon, Geisha).
+  A blend naming two countries has no origin.
+- It is used only when **two or more** of your bags from that country finished
+  **closer together than your bags usually do**. Your Ethiopians settled at
+  12-14 on today's dial, so a new Ethiopian starts there. Your Colombians ran
+  from 7 to 18, so a new Colombian still starts from all your bags.
+- Same coffee and same roaster still come first.
+
+The popup says where the number came from: "Starting estimate: same origin
+(Ethiopia, 3 bags)". It is still only an estimate; your first shot on the bag
+takes over as always.
+
+Why (2026-10-16, read-only on a copy of shots.db): Hai Goji Hambela's start
+said 7.9, the middle of all recent bags, and choked; 13.0 then ran 28.6 s.
+Replaying every bag's start in time order, the origin step moved two of 14 bags
+with a known ideal grind, both closer (Reshad 1.6 steps off -> 0.6; Goji 7.9 ->
+13.1), mean error 2.37 -> 2.30 steps, and in the simulated recalibrations no
+start became 2+ steps too fine. That is thin evidence: Reshad is the only scored
+bag that moved, and Goji's own ideal is not settled yet. Without the agreement test it made Colombia much
+worse (a new Colombian would have started at 17.7 against a real 7.0), which is
+why the test is there.
+
 ## Defensive SDB handling (read-only)
 
 SDB schemas vary, so the plugin discovers everything at runtime and only ever
 runs `SELECT`s:
 
-1. **Connection.** It first reuses an already-open sqlite connection if one
-   exists (e.g. `::plugins::SDB::db`, `::db`, …). If none is found it opens its
-   **own read-only** connection (`sqlite3 … -readonly true`) to a likely SDB
-   file discovered by scanning the data directory for `*.sqlite`, `*.sqlite3`,
-   `*.db`, `*.sdb` and ranking by filename.
+1. **Connection (v3.30.0).** Once SDB is loaded, it reuses SDB's own open
+   connection (the `db` command SDB itself calls, found from SDB's namespace).
+   Otherwise it opens its **own read-only** connection
+   (`sqlite3 … -readonly true`; there is no read-write fallback) to SDB's
+   database file: `::plugins::SDB::db_path` when SDB has its `db_path`
+   setting, else SDB's default `[homedir]/plugins/SDB/shots.db`. That one file
+   and nothing else: no folder scan. SDB keeps `shots.db` under `[homedir]`
+   even on new cores, so this path is SDB's, not the data folder. Advanced >
+   Diagnostics shows which source it used ("SDB source: SDB connection ::db",
+   "read-only file …" or "not found (…)").
 2. **Table.** It lists tables/views and picks the one whose columns best match
    a shot record (must have a grind column and a shot-time column; a timestamp
    is preferred for ordering).
@@ -527,11 +743,14 @@ instead of guessing. It never inserts, updates, deletes, or alters SDB.
 These are handled with fallbacks, but if something doesn't fire on your setup,
 this is where to look:
 
-* **Shot-complete detection.** It tries, in order: the DE1app event system
-  (`::de1::event::listener::after_flow_complete_add` /
-  `on_major_state_change_add`), then a trace on `save_this_espresso_shot`, then
-  a trace on the machine-state variable. Duplicate triggers are de-duplicated
-  by the latest shot's id, so it pops once per new shot.
+* **Shot-complete detection.** The DE1app event system
+  (`::de1::event::listener::after_flow_complete_add`, else
+  `on_major_state_change_add`), plus a leave trace on visualizer_upload's
+  `uploadShotData` while visualizer_upload is enabled (SDB inserts the shot
+  there then). Duplicate triggers are de-duplicated by the latest shot's id,
+  so it pops once per new shot. v3.31.0: the traces come off when you disable
+  Grind Advisor and come back when you enable it; the event listener can't be
+  removed, so it does nothing while disabled.
 * **Popup rendering.** Primary path draws an overlay on the skin's shared root
   canvas (portable across skins); it falls back to a Tk toplevel, then to an
   Android toast / log line. The recommendation is always written to the log via
@@ -622,6 +841,8 @@ converged (the Bag stats trust gate: 4+ shots, ≥ 1.0 grind spread,
    used bags' ideal grinds.
 4. none → empty string; show the plain new-bag note as before.
 
+(v3.28.0 had a `same_origin` rung between 2 and 3; v3.29.0 removed it.)
+
 The result dict carries `grind` (rounded to the grind rounding increment and
 clamped to the grinder range), `rung`, `bags`, `rung_txt`, `label`
 (`Start ~13.5 (est. from 4 bags)`), `reason`
@@ -634,6 +855,23 @@ The estimate is not evidence: it never enters the regression, never counts
 as a shot, and never touches n, the slope, or the Confidence score. Shot 1
 on a new bag still runs the normal First-shot rung, which replaces the
 estimate with a real per-bag number.
+
+v3.26.0: the bags are compared on today's dial (see "After a grinder
+recalibration"), and `grind` is aimed 2 s finer than the median: median −
+2 / a̅ on a grinder whose numbers go up as it gets coarser (a̅ = the median
+|slope| of the source bags, s per step). The keys above and the `label` /
+`reason` formats are unchanged; new keys, read them with `dict exists`:
+`median` (the median ideal, rounded), `aim` (the signed shift to `grind`),
+`slope` (a̅), `band_lo` / `band_hi` (median ± 1.28 × the source bags'
+spread, about ±3 steps; a fixed 2.5 under three bags), `recal` (the
+recalibrations in force, `{clock d src}` with src logged, measured or unknown)
+and `recal_txt` (one plain sentence each, "" with none). When the estimate is
+empty because a recalibration's size is unknown,
+`::plugins::GrindAdvisor::starting_estimate_note` returns the plain note
+("Start unknown: …"); otherwise "".
+
+v3.28.0 added a `same_origin` rung and a key `origin`; v3.29.0 removed both,
+so `rung` is again `same_coffee`, `same_roaster` or `same_profile`.
 
 ## Settings
 
@@ -651,6 +889,7 @@ Defaults live in `plugin.tcl` under `::plugins::GrindAdvisor::settings`:
 | `enable_popup`             | 1       | automatic popup after completed shots    |
 | `dose_yield_mode`          | auto    | which dose/yield to report: fixed/actual/auto |
 | `segment_by_profile`       | 1       | treat a profile change like a new bag (v3.7.0) |
+| `grinder_recal`            | (unset) | grinder recalibrations, `{after_clock D}` each, D a number or `?` (v3.26.0; written only by the Grinder recalibrated page) |
 
 The Regression Forecast method has no tuning knobs — its constants (3.0 s/step
 default, 0.5 damping, 0.85 recency decay, 1.8 s/g dose sensitivity, 2.0 g
