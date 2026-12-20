@@ -28,7 +28,7 @@ set plugin_name "GrindAdvisor"
 namespace eval ::plugins::GrindAdvisor {
     variable author      "Blastize"
     variable contact     "n/a"
-    variable version     "3.31.4"
+    variable version     "3.37.0"
     variable name        "Grind Advisor"
     variable description  "Recommends your next grind from your shots in SDB, nothing to type. Never edits shot history or SDB itself; Recalculate asks SDB to resync."
 

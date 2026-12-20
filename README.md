@@ -1,7 +1,7 @@
 # Grind Advisor
 
 **Your next grind setting, after every espresso. Never edits your shots, nothing to type.**
-Version 3.31.4 · a plugin for the Decent DE1app · by Blastize
+Version 3.37.0 · a plugin for the Decent DE1app · by Blastize
 
 ![After the shot: the recommended next grind on a glass card over the Lumen home screen](docs/popup_glass.png)
 
@@ -13,7 +13,7 @@ Version 3.31.4 · a plugin for the Decent DE1app · by Blastize
 
 ![The settings page: target shot time, grinder range, popup options, History and Bag stats](docs/settings.png)
 
-**Settings.** Target shot time, your grinder's range, the popup theme and whether it opens by itself. Under Confidence, one next step while it is below High ("Pull 2 more shots on this bag for a steadier fit."). History and Bag stats are one tap away; Advanced holds the tools.
+**Settings.** Target shot time, your grinder's range, the popup theme and whether it opens by itself. Under the target, which yield it is for ("28 s is for 38 g out, your usual"). Under Confidence, one next step while it is below High ("Pull 2 more shots on this bag for a steadier fit."). History and Bag stats are one tap away; Advanced holds the tools.
 
 ![Bag stats: every bag with its ideal grind, slope, drift and how many shots it took to land on target](docs/bag_stats.png)
 
@@ -39,7 +39,7 @@ Copy the folder to `de1plus/plugins/GrindAdvisor/`, restart the app, enable **Gr
 
 Reads your shots from SDB and never writes to it. History files are never touched. The one button that causes a write, Advanced > Recalculate from history, asks SDB to resync its own database (ShotHistoryEditor asks for the same resync through Grind Advisor after an edit or delete). Advanced > Grinder recalibrated saves only Grind Advisor's own settings.
 
-Grind Advisor writes two files of its own, both in `plugins/GrindAdvisor/` under the app's data folder (`[data_directory]` on new cores, the app folder on older ones): its settings (saved by the app) and `last_recommendation.tdb`, the recommendation for your newest espresso (usually the last popup's numbers; since v3.31.3 it can also be saved quietly when Grind Advisor starts), so a restart neither loses the tile nor pops the same shot twice.
+Grind Advisor writes two files of its own, both in `plugins/GrindAdvisor/` under the app's data folder (`[data_directory]` on new cores, the app folder on older ones): its settings (saved by the app; since v3.32.0 they also hold a small profile book, saved whenever a recommendation is saved: after a shot, at start-up, or on a Recalculate; never while Grind Advisor is disabled) and `last_recommendation.tdb`, the recommendation for your newest espresso (usually the last popup's numbers; since v3.31.3 it can also be saved quietly when Grind Advisor starts), so a restart neither loses the tile nor pops the same shot twice.
 
 Disable it under Extensions and it stops a moment later (at the app's next idle), without needing a restart itself: its traces come off, no popup opens (Lumen's buttons show a short "Grind Advisor is disabled" note instead) and `last_recommendation.tdb` is never written. Two things stay until a restart and do nothing meanwhile: the app's after-shot listener, which can't be removed, and Grind Advisor's own watcher on the enabled-plugins list, which is how it notices the change. Enable it again and the traces come back. (The app's Settings > Ok still asks you to restart after any Extensions change.) Shots you pulled while it was off are not popped afterwards, after a re-enable, a first enable or a restart; the newest of them quietly becomes the saved recommendation, so Lumen's tile shows it. One exception: with visualizer_upload on, SDB records a shot only when its upload ends (up to about half a minute), so a shot that finished just before you re-enable may still pop once.
 
@@ -48,7 +48,102 @@ Disable it under Extensions and it stops a moment later (at the app's next idle)
 
 ## Reference
 
-Current plugin version: **v3.31.4**: the release of the de1app review work
+Current plugin version: **v3.37.0**: 30 g shots count. A shot pulled on a
+copy of your usual profile (or the yield stepper) at 28-32 g, with a dose
+within 1 g of your usual, now feeds the bag like any shot: its time is
+converted to your usual yield (x (usual + 28) / (30 + 28), so 22 s at 30 g
+counts as 25 s at 38 g) and it moves the grind. The popup says "22 s for 30 g
+out (expect about 25 s): 3 s fast, finer by 0.3", History "22 s (3 s fast
+for 30 g out)". 1:1s (20 g) and lungos are not counted yet, as before.
+Previous (v3.36.1): a ristretto or lungo you pulled at a
+different grind from the bag's now says where the bag's grind is: "back to
+13.3" (on the popup, the History card and Lumen's tile), not "coarser by
+0.3", which read like advice drawn from a shot that is not counted. A shot
+that choked keeps its own words.
+Previous (v3.36.0): a bag whose right grind lies far past
+everything you have tried gets there in bigger steps. Until now each shot
+could move only half a step past the finest (or coarsest) grind tried, so a
+bag 2 or 3 settings away crept 0.5 at a time: Competicion went 9.7, 9.2,
+8.7, 8.2, 7.7 with every shot still 5-10 s fast. Now, once two shots in a
+row have each gone past the end of the range and each still missed the
+same way, the next one may go a full step past it (8.2 -> 7.2 there). A
+shot on target, a repeat at one grind, or a miss the other way goes back
+to the half step.
+Previous (v3.35.1): a ristretto or lungo never moves the
+grind, on any bag. Until now a bag where you had pulled more shots at one
+other yield than at your usual one (3 or more) was read as before, against
+the 28 s target, and with copies on the same bag since v3.34.0 that happened
+to real bags: two G&S R1.6 shots at 30 g (28.3 s and 29.3 s, where about
+25 s is expected) read "on target" and one said "finer by 0.3". That rule is
+gone: such shots always say "not counted, grind stays ...". Shots at your
+usual yield are read as before, except on a bag the old rule had caught:
+there they are fitted on your usual-yield shots only.
+Previous (v3.35.0): it says it before the shot. Load a
+ristretto or lungo (G&S R1, G&S R1.6, or your usual profile with Lumen's yield
+stepper moved more than 1 g) and Lumen's grind tile keeps the bag's grind and
+move but its line names the cup you loaded: "20 g out loaded: expect about
+20 s" (25 s for 30 g, 36 s for 57 g; outside 15-60 g "65 g out loaded: 28 s
+is for 38 g out"). Grind Advisor's main page always says which yield the
+target time is for, right under the target: "28 s is for 38 g out, your
+usual", and with a cup loaded ". Loaded: 20 g out, about 20 s". The usual
+yield is the same one the shots are read against (below); with none (a new
+install, or no clear habit yet) nothing is added. Nothing is saved and no
+shot's recommendation changes.
+Previous (v3.34.0): copies of your usual profile share its
+bag. A profile you saved from another with only the yield and the stage
+lengths changed (G&S R1 and G&S R1.6, saved from Gentle and sweet for a 1:1
+and a lungo) is one family with it: same pressures and flow limit, the same
+stock profile behind both, and pressure curves over the first 30 s within 5 %
+of each other. Loading the copy keeps the bag's grind on the tile and in the
+popup (no reset, no separate tiny bag); its shots are read against their own
+expected time and never move the grind (the v3.33.0 rule, now across the
+family); Bag stats shows one card, named after the profile you pull most, and
+a new bag started on a copy gets the family's starting estimate. Two
+different stock profiles never join, and a copy you edit to other pressures
+leaves the family again. A copy joins once the app has seen it loaded (load
+it once; the next shot or Recalculate saves it in the book).
+Previous (v3.33.0): a shot pulled on your usual profile at
+another yield (Lumen's yield stepper, DYE or an edit: a 1:1 at 20 g, a lungo
+at 50 g) no longer moves the bag's grind. Grind Advisor learns each profile's
+usual yield (the one you pull most among your newest 200 shots, with at least
+4 shots and twice as many as any other: 38 g for Gentle and sweet) and reads a
+shot more than 1 g away from it against its own expected time, not your 28 s
+target: 28 s x (yield + 28) / (usual yield + 28), so about 20 s for 20 g,
+25 s for 30 g, 36 s for 57 g. The popup says "15 s for 20 g out (expect about
+20 s): not counted, grind stays 12.6", the tile "20 g out, expect about 20 s:
+not counted", History "15 s (20 g out, not counted)", and Why? adds a Cup
+row. Such a shot is left out of the bag's fit, its confidence count and Bag
+stats (a choke still marks its grind as too fine); a new bag started on one
+keeps its grind. (Until v3.35.1, a bag pulled mostly at one other yield
+was judged as before.) Only profiles in the
+profile book count; copies saved under another name (G&S R1, G&S R1.6) kept
+their own bag until v3.34.0.
+Previous (v3.32.0): Diagnostics (Advanced > Inspect) now
+ends with a profile book: for each pressure profile you load, its two
+pressures, flow limit, stage lengths and the stock profile it was saved from
+("Gentle and sweet: 6 to 4 bar, limit 4 ml/s, stages 20/16/30 s, from Gentle
+and sweet"). Temperature and yield are left out, so a ristretto or lungo copy
+of your usual profile has the same pour. Nothing in the numbers changes yet:
+a later version uses the book so such a copy keeps the bag's grind instead of
+starting over. A profile joins the book the next time a recommendation is
+saved (after a shot, at start-up, or on a Recalculate); until then
+Diagnostics names it under "Not saved yet". Only
+espresso profiles of the simple pressure type are recorded (not flow or
+advanced profiles, not cleaning).
+Previous (v3.31.6): Bag stats no longer shows the end of
+your grinder's range as a bag's ideal grind when the bag's shot times do not
+follow the grind. The White bag's four shots (12.0 at 24.8 s, 11.4 at 14.8 s,
+11.0 at 15.1 s, 10.0 at 26.1 s) gave a nearly flat line, and its card read
+"0.0 ideal grind". It now reads "No ideal yet" with "times not tracking
+grind", and a new bag from that roaster no longer starts at "~0.0". Every
+other card, and every recommendation, is unchanged.
+Previous (v3.31.5): a line fitted through a bag's shots is
+no longer followed when it says a coarser grind runs slower. On 1 December
+2026 three shots (12.0 at 24.7 s, then 11.4 and 11.0 at about 15 s) made such
+a line, and a shot 13 s fast was told "coarser by 1.5". Now Grind Advisor
+nudges from your last shots instead and says why (that shot: 10.5, finer by
+0.5). Across the owner's 291 past recommendations this changes that one only.
+Previous (v3.31.4): the release of the de1app review work
 (v3.30.0 to v3.31.3): source comments and wording, the settings page's
 subtitle now says "Never edits your shots." instead of "Read-only.",
 behaviour as v3.31.3, and fresh screenshots from the current version.
@@ -406,9 +501,10 @@ recommendation modes to pick.
   grind didn't move.
 * **3+ shots:** a recency-weighted least-squares line is fit through every
   shot of the bag (shot time vs grind, recent shots weighted more), then
-  solved for the grind that predicts your target time. The grinder's
-  direction (does a higher number mean finer or coarser?) is learned from
-  the data — you never set it. If there isn't enough grind spread to fit a
+  solved for the grind that predicts your target time. Grind Advisor
+  assumes a higher number is coarser (faster), as on most grinders; since
+  v3.31.5 a line that slopes the other way is not followed (see "When it
+  refuses to recommend"). If there isn't enough grind spread to fit a
   line, it falls back to the 2-shot method and says so.
 
 Before fitting, shot times are **normalized** to remove dose/yield weighing
@@ -465,7 +561,7 @@ recommendation.
 ## When it refuses to recommend (v3.10.0)
 
 A regression is only worth following if the shot times actually moved with the
-grind. Two guards decide that:
+grind. Three guards decide that:
 
 **Is the fit worth using?** If it explains less than 30% of the variation
 (R² < 0.30) the fit is discarded and the plugin falls back to nudging from
@@ -481,11 +577,20 @@ When this guard fires, **Why?** names the method as *"Regression not trusted
 fitted line. (Through v3.10.0 that row showed the internal key
 `regression_untrusted` instead; fixed in v3.10.1.)
 
+**Does the line point the right way? (v3.31.5)** A coarser grind runs faster,
+so a line where the coarser shots ran slower is noise, however tidy it looks.
+One slow shot can make three shots fit that way. Such a line is discarded the
+same way, with *"Shot times got slower as the grind got coarser on this bag
+(slope +9.55 s/grind over 3 shots), so the fit was not used."* Why? names the
+method "Regression not trusted (ladder)" here too.
+
 **Is the answer on ground you have stood on?** No recommendation may land more
 than half a step outside the range of grind settings that bag has actually
 been pulled at. A fitted line is evidence only between the points that made
 it. When this bites, the reason says *"held to the grind range actually
-tried"*.
+tried"*. One exception (v3.36.0): when the last two shots each went past the
+end of that range and each still missed the target the same way, you are
+walking toward the answer on purpose, and the hold widens to a full step.
 
 Neither guard makes a noisy bag calibratable. If your times swing several
 seconds at a fixed grind, the way out is a **deliberately large grind move** —
@@ -518,6 +623,9 @@ it there, and −7.7 in Why?. When that trend does not track the grind (R²
 below 0.30) the card says "No ideal yet" with "times not tracking grind"
 instead, and when it rests on fewer than 3 different grinds, "No ideal yet"
 with "fewer than 3 different grinds" (v3.18.2; this wording since v3.20.0).
+Since v3.31.6 the same "times not tracking grind" applies when the trend's
+ideal lands just past the end of the range (within the 2 s): a well-fitted
+bag shows that end as its ideal, an untracked one never does.
 Such a bag is skipped when a new bag's starting estimate is computed, because
 its only "ideal" is the clamped end of the range.
 
@@ -772,7 +880,17 @@ on its own never forms a key: with no bean fields set there is no bag identity
 to speak of, and treating the profile as one would make every shot on such a
 machine look like the same bag.
 
-Set `segment_by_profile` to 0 to go back to bag-only identity.
+From v3.34.0 the profile part is the profile's **family**: copies of your usual
+profile that differ only in yield and stage lengths (equal pressures and flow
+limit, the same stock parent, pressure curves over the first 30 s within 5 %)
+write the family's base title there (the one named like the stock profile, else
+the first by name; the bag's label shows the one you pull most), so they share
+the bag. A profile with no such copy keeps
+exactly its old key. Recommendations for a copy's shot carry a new `family` key
+with the base title.
+
+Set `segment_by_profile` to 0 to go back to bag-only identity (families are
+then not used).
 
 **On the evidence for this:** replaying the engine over the author's history
 gives the same segments and the same ideal grinds either way — it changes
@@ -823,6 +941,15 @@ It prefers the saved recommendation when that already describes the loaded bag
 
 Results are memoized per bag and the cache is dropped whenever a new shot
 lands, so this is safe to call from a refresh path that runs every 200 ms.
+
+Since v3.35.0, when the loaded profile's set yield is more than 1 g from its
+family's usual yield, the returned rec is a copy of the bag's whose
+`plain short` names the loaded cup ("20 g out loaded: expect about 20 s") and
+which carries a new key `loaded_cup` (`yield`, `expect` in seconds or "" outside
+15-60 g, `usual`); every other key is the bag's. Read it with `dict exists`.
+A choke line, or a rec about the very cup loaded (a 1:1 just pulled), comes
+back unchanged. The usual yield costs one SDB read after each new shot (and
+after a profile switch while a copy is not yet in the profile book), then none.
 
 A bag with no shots still returns nothing here — see the starting estimate
 below for what a skin can show instead.

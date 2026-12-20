@@ -4,6 +4,203 @@ Entries follow the CLAUDE.md doc cap (about 15 lines each; entries that added or
 capability keep their full write-path description). The long pre-trim entries survive in the
 Desktop archive snapshot of each version ("GrindAdvisor Archive/GrindAdvisor vX.Y.Z").
 
+## v3.37.0 (30 g shots count, converted to the usual yield) - 2026-12-20 - TABLET-VERIFIED (verify.sh PASS run 1, and run 2 after the final-review fixes; device History p3: 12-13 "29.3 s (4 s slow for 30 g out)" 13.2 coarser by 0.2, 12-12 "28.3 s (4 s slow for 30 g out)" 13.2 finer by 0.1)
+
+Base: v3.36.1 (archived, on the tablet). Minor, protocol lane (engine). Owner 2026-12-20: "Yes, count 30 g now"
+(yield-variants design 5.4 step 2, for 30 g only; 20 g and 50-60 g stay behind the real-shot gate).
+- `_counts_converted` (new): an off-yield shot (`_is_off_yield`, 3.36.1's `_is_variant` test) whose set yield is
+  within GA_COUNT_BAND_G 2.0 of GA_COUNT_YIELD_G 30.0 and set dose within GA_COUNT_DOSE_G 1.0 of its family's usual
+  dose (`_usual_dose`, new: median dose at the usual yield, same window). `_norm_time` converts it after the
+  weighing correction: t x (usual + 28) / (set + 28). `_is_variant` = off-yield and not counted, so the fit,
+  ladder, n, `_calibration_confidence` (converted time), Bag stats and recal take it. Constants, never settings.
+- Rec: counted 1, counted_as, cup_yield / cup_expect / usual_yield, no `variant` (new keys; Lumen reads none).
+  Words via `_counted_how`: popup "22 s for 30 g out (expect about 25 s): 3 s fast, finer by 0.3", tile "22 s
+  for 30 g out, expect about 25 s: go finer", History "22 s (3 s fast for 30 g out)", Why? Cup "30 g out, expect
+  24.6 s; counted as 25.0 s at 38 g". Lumen contract (reason, literals, confidence_band) unchanged.
+- Replay (2026-12-20 pull, v3.36.1 archive vs 3.37.0): 48 POS change, all on the 7 bags with a 28-32 g shot;
+  against the next 38 g shot 18 better, 8 worse, 1 tie (pass_3.37.0.md lists every one).
+- Final review fixes: a counted shot in a same-grind run says the average; an outlier 30 g shot is not marked
+  counted; a 30 g choke is judged against its cup's ~25 s, not 28 s (`_choke_info`). Replay unchanged.
+- Tests: pass_3.37.0_offline.tcl 73 PASS (v3.36.1 archive fails); 30 g "not counted" pins -> v3.36.1 archive.
+- Safety status: no write added, moved or removed; GA writes only its settings and last_recommendation.tdb.
+
+## v3.36.1 (polish: a not-counted card says "back to 13.3") - 2026-12-20 - TABLET-VERIFIED (verify.sh PASS run 1; log clean; device History after the run: 12-13 copy "13.3, back to 13.3", 12-12 "keep this grind", 12-09 1:1 "back to 15.8"; counted shots unchanged)
+
+Base: v3.36.0 (archived, on the tablet). Patch, polish lane (copy only). Owner 2026-12-20: 'Say "back to 13.3"'.
+- A shot at another yield (not counted, rec key `variant`) pulled at another grind than the bag's next said
+  "coarser by 0.3" beside "not counted, grind stays 13.3". `_plain_words` now sets its `move` to "back to
+  <next>" (popup, History card, toast, Lumen's tile via `plain.move`); "keep this grind" when it was pulled at
+  the bag's grind; a choke keeps its words (it sets a real bound). Supernatural: 12-13 x2 "back to 13.3",
+  12-09's 1:1 "back to 15.8". Lumen contract (reason, method, confidence_band) and every rec key unchanged.
+- Tests: pass_3.36.1_offline.tcl 17 PASS (v3.36.0 archive fails 8); pass_3.35.1's two card pins -> its archive.
+- Safety status: no write added, moved or removed; GA writes only its settings and last_recommendation.tdb.
+
+## v3.36.0 (the evidence hold widens to a full step after two same-way misses) - 2026-12-20 - TABLET-VERIFIED (verify.sh PASS run 1; log clean; the widened step itself is owed by the owner's next Competicion shot)
+
+Base: v3.35.1 (archived). Minor, protocol lane (engine). Owner 2026-12-20: "build the creep fix after 3.35.1".
+- Problem: `_limit_to_evidence` held every answer to the tried range +/- GA_EXTRAP_MARGIN 0.5, so a bag whose
+  ideal lay several settings away crept 0.5 per shot: Competicion 10.2 9.7 9.2 8.7 8.2 7.7, all 5-10 s fast.
+- Rule: when the newest GA_EXTRAP_STREAK (2) shots each set a new end of the range toward the ideal and each
+  missed the target that same way by > GA_ON_TARGET_TOL, the hold is GA_EXTRAP_WIDE (1.0). New proc
+  `_extrap_streak`; `_limit_to_evidence` returns {value limited widened}; fc / rec get `widened 1` only when it
+  happened (new key, Lumen reads none). Constants, never settings. Reason words unchanged.
+- Backtest (2026-12-20 pull, closed loop over the 20 trusted bags): mean shots to target 4.93 -> 4.58 (noise
+  2 s), 5.26 -> 5.09 (3.5 s); Competicion 8.5 -> 6.6; slow-overshoot rate +4 %. Replay vs the v3.35.1 archive:
+  13 of 316 POS change (Competicion x4, White bag, Bam Bam x2, Las Brumas x2, Chelchele, Origin Colombia BOP
+  x3); none of Las Brumas' 3.x positions (the 3.6 -> 2.3 jump stays closed).
+- Tests: pass_3.36.0_offline.tcl 39 PASS (v3.35.1 archive fails 21); pass_3.18.2 / 3.19.1 / 3.20.0 / 3.31.5 /
+  3.35.1 fixtures pin the 0.5 hold (streak off), pass_3.35.1 SAME pinned to its archive. Chain green.
+- Safety status: no write added, moved or removed; GA writes only its settings and last_recommendation.tdb.
+
+## v3.35.1 (the yield takeover rule is dropped: an off-yield shot never moves the grind, on any bag) - 2026-12-20 - TABLET-VERIFIED (verify.sh PASS run 1; log clean; device History page 3 read after the run: 12-12 "28.3 s (30 g out, not counted)", 13.3, "keep this grind"; 12-13 "29.3 s (30 g out, not counted)", 13.3, "coarser by 0.3")
+
+Base: v3.35.0 (archived, on the tablet). Patch, bugfix. Protocol lane (engine). Owner decision 2026-12-20: drop it.
+- Bug (found on a read-only tablet pull, 2026-12-20): `_bag_takeover` judged a bag "as before" once it held >= 3
+  shots at one other yield and more than at the usual one. With 3.34.0's families the owner's Supernatural bag
+  (2 x 38 g, then G&S R1.6 / R1 copies) crossed it on 12-12: History read a 30 g shot at 28.3 s (expected about
+  25 s) as "on target" and "finer by 0.3"; 12-13's 29.3 s as "on target", and its on-time 1:1 (19.1 s, about
+  20 s expected) as 8.9 s fast, "finer by 0.1": the design's named anti-goal. The design said the owner's
+  history would never trigger it.
+- Fix: `_variant_skip` is `_is_variant` (arguments kept, the six callers unchanged); `_bag_takeover` and
+  `GA_TAKEOVER_MIN` are removed. A bag pulled mostly at another yield waits for step 2's conversion.
+- Replay (`backtest_reach.py --book --var`, 2026-12-20 19:34 pull, v3.35.0 archive vs 3.35.1): 4 of 292 POS change,
+  all Supernatural: 12-12, 12-13 x2 become variants, next 13.3 (the bag's previous next); 12-14 (38 g) fitted on its
+  3 38 g shots, next 13.0 -> 13.1. Without the book: identical.
+- Cards: the two 12-13 copies (pulled at 13.0) read "not counted" with "coarser by 0.3" back to the bag's 13.3;
+  12-14 reads "low confidence, 3 of 9 shots" (it counts that bag's 38 g shots only).
+- Tests: pass_3.35.1_offline.tcl 37 PASS on the owner's real Supernatural rows (v3.35.0 archive fails 13);
+  pass_3.33.0 TAKEOVER / RULES, pass_3.34.0 TAKEOVER2 and pass_3.35.0 SAME / RULES pinned to their archives.
+- Safety status: no write added, moved or removed; GA writes only its settings and last_recommendation.tdb.
+
+## v3.35.0 (say it before the shot: the loaded cup's expected time, and which yield the target is for) - 2026-12-20 - TABLET-VERIFIED (verify.sh PASS run 2 with the final-review fixes; run 1 also PASS on the pre-review build; log clean; the main page reads "28 s is for 38 g out, your usual" under the target; the tile line with a copy loaded is owed by the owner)
+
+Base: v3.34.0. Minor, protocol lane (what the tile reads). Yield-variants design, step 1 pass 4 (the last).
+- `_loaded_cup`: the loaded settings_2a espresso profile's live set yield (`final_desired_shot_weight`) more
+  than 1 g from its family's usual yield -> {yield expect usual}. `recommendation_for_current_bag` returns
+  the bag's rec through `_loaded_cup_rec`: a COPY whose `plain.short` is "20 g out loaded: expect about 20 s"
+  (outside 15-60 g "65 g out loaded: 28 s is for 38 g out") plus the new key `loaded_cup`; next, move,
+  reason, method and confidence_band are the bag's. Unchanged: the empty-key fallback, a choke line, and a rec
+  about the very cup loaded (the 1:1 just pulled keeps "not counted"; final review).
+- Main page: `ga_target_note` under the target stepper ("28 s is for 38 g out, your usual. Loaded: 20 g out,
+  about 20 s"; empty without a usual yield). `_target_note`: load fills it from the cached usual table only,
+  show after the gauge's read; the target stepper runs `step_target` so it follows. Grinder rows and Actions
+  move down 36 px (ref).
+- The usual table on the home tick: one SDB window read after a shot, and after a profile switch while a copy
+  is not yet in the book; none with an empty view; with no shot source retried every 30 s (GA_LOADED_RETRY_S).
+  The caption notes the loaded profile itself (any skin). Replay (2026-12-20 pull, `--var`, with and without
+  the book): byte-identical. Tests: pass_3.35.0_offline.tcl 82 PASS; pass_3.34.0's three changed pins on its archive.
+- Safety status: no write added, moved or removed; the copy is never saved (the .tdb and bag cache keep the bag's rec).
+
+## v3.34.0 (profile families: copies of your usual profile share its bag) - 2026-12-05 - TABLET-VERIFIED (verify.sh PASS run 1; log clean; the tablet's book still holds only Gentle and sweet, so its screens read as 3.33.0's until the owner loads G&S R1 / R1.6 once)
+
+Base: v3.33.0. Minor, protocol lane (bag key). Yield-variants design, step 1 pass 3. Binding line amended:
+"Bag key includes the profile family (3.34.0)".
+- `_same_family`: two settings_2a book entries with equal signatures and equal stages, or the same stock parent
+  and goal-pressure curves (`_goal_pressure_curve`: 4.5 s ramp, hold, decline) over 30 s within 5 % (GA_FAMILY_*,
+  GA_PI_MODEL_S). G&S R1.6 / G&S R1 vs Gentle and sweet: 1.6 %. The tablet's 15 stock profiles never link.
+- `_family_base` (the member named like the parent, else the first by title: never SDB on the key path;
+  memoized, from the stored book plus the loaded title's note) goes where `_compose_bag_key` wrote the title:
+  base keys byte-identical, copies share the bag. Usual yield, takeover, Bag stats label (`_family_title`: the
+  most-pulled) and starting estimate by family; rec key `family` on a copy's rec. `run` notes the loaded profile
+  before analysing (a copy never seen on the home screen joins at its first shot). `segment_by_profile` 0:
+  families unused. The home-screen path reads nothing new (final review fixed both).
+- Replay (fresh pull; tablet book has no copy yet): byte-identical. With a book seeded from the copies' shot
+  files: 11 of 292 POS lines change, all copy positions, each `variant 1` keeping the family bag's grind
+  (2026-11-29 1:1: 8.8 -> 11.0). Tests: pass_3.34.0_offline.tcl 83 PASS (archive fails 28); pass_3.33.0 pinned.
+- Safety status: no write added, moved or removed; GA writes only its settings and last_recommendation.tdb.
+
+## v3.33.0 (same title, other yield: a ristretto or lungo on the usual profile never moves the grind) - 2026-12-05 - TABLET-VERIFIED (verify.sh PASS run 1; log clean; the newest shot is a 38 g one, so the popup and History read as 3.32.0's; the stepped-yield live check is owed by the owner)
+
+Base: v3.32.0. Minor, protocol lane (engine). Yield-variants design, step 1 pass 2.
+- `_usual_yield`: a settings_2a book title's most-pulled whole-gram set yield in the newest GA_FETCH_LIMIT rows
+  (>= 4 shots, >= 2x the runner-up; one SELECT, memoized until `invalidate_bag_rec_cache`, none with an empty
+  book). A shot > 1 g from it is a variant, expected at target x (Y + 28) / (usual + 28) for 15-60 g.
+- `_variant_skip` beside `_is_outlier` in `_bag_forecast_shots`, `_calibration_confidence`, `_bag_data`,
+  `_recal_side_pts`, `_recal_slope_prior`. Its `next` is the bag's forecast without it (its own grind on a bag
+  with no counted shot); a variant choke still sets the floor. `_bag_takeover` (>= 3 at one other yield, more
+  than at the usual, and at least one usual shot) judges a bag as before. New rec keys `variant`, `cup_yield`,
+  `cup_expect`, `usual_yield`; reason, method and confidence_band unchanged.
+- Words: popup "15 s for 20 g out (expect about 20 s): not counted, grind stays 12.6"; tile "20 g out, expect
+  about 20 s: not counted"; History "15 s (20 g out, not counted)"; Why? Cup row. Usual shots: 3.32.0's words.
+- Replay (`backtest_reach.py --book`, 2026-12-05 pull): 8 of 292 POS lines change, all on Bam Bam and Espresso
+  Reshad (the bags with an off-yield shot); at all five off-yield positions `next` = the bag's previous one.
+  Reshad's card -> "No ideal yet"; Coffee Collective's start estimate 13.4 -> 12.2. Without the book: identical.
+- Tests: pass_3.33.0_offline.tcl 98 PASS (3.32.0 archive fails 23); pass_3.32.0 SAME/RULES pinned to its archive.
+- Safety status: no write added, moved or removed; GA writes only its settings and last_recommendation.tdb.
+
+## v3.32.0 (the profile book, listed in Diagnostics; no recommendation changes) - 2026-12-05 - TABLET-VERIFIED (verify.sh PASS run 1; log clean; the run's Shot analysis overlay saved the first entry: the tablet's settings now hold `profile_book` with Gentle and sweet, signature as the offline fixture, every other key kept; Diagnostics page 1 unchanged, the book is on page 2)
+
+Base: v3.31.6 (archived, on the tablet). Minor: a new persisted setting. Protocol lane. First of four
+step 1 passes of the yield-variants design (owner picked approach C, 2026-12-05): ristretto and lungo
+copies of the usual profile will share its bag; this pass only records profiles so pass 3 can link them.
+- `_profile_entry`: per title, type (settings_2a espresso only; 2b, 2c, cleaning and incomplete settings
+  give none), pour signature (preinfusion flow and stop pressure, espresso and end pressure, the flow
+  limiter, its range only while on, the pause, which stages exist; every number %.2f), stage lengths and
+  the stock parent (read_only_backup's profile_title). Temperature and yield are not in the signature:
+  the owner's Gentle and sweet, G&S R1.6 and G&S R1 share one, Best overall pressure profile does not.
+- Diagnostics ends with "Profile book (N profiles):", one line per profile sorted by title, an "empty"
+  line, and "Not saved yet (next shot or Recalculate): <title>" for a noted profile. Lines fit 115 chars.
+- Write path (new): settings key `profile_book`, a dict of book key (the bag key's lowercased title) ->
+  entry, saved through the core's plugin settings (`save_settings`, the same file as every GA setting).
+  `_book_note_loaded` (called by current_bag_key on the home-screen path and by run after the shot is
+  analysed) reads ::settings only and holds a changed entry in memory; it never saves. `_book_persist`
+  is the only writer: called by save_last_recommendation after its file write and by refresh_from_history
+  right after step 2 (enabled branch), it returns at once while GA is disabled (entries stay held) or
+  nothing is held, merges the held entries (newest signature wins; other titles and a later version's
+  extra keys are kept), sets `settings(profile_book)` and calls `save_settings` once, only when an entry
+  changed. So a save can follow any save_last_recommendation caller: a shot (run, present_result), the
+  quiet save at start-up or re-enable (_mark_latest_shown), a manual Show, Recalculate and
+  ShotHistoryEditor's refresh. The core saves GA's whole settings array, so the first book save also
+  stores GA's in-memory defaults (as any settings change does). Never in preload. A corrupt stored value
+  reads as empty (logged once a session) and is replaced at the next write. No file is opened by the
+  book code; no new trace or timer. Values are read with `scan` ("08" is 8, never an octal error).
+- Replay (backtest_reach.py, fresh 2026-12-05 pull, archive 3.31.6 vs 3.32.0): 404 lines (292 POS, 31
+  BAG, 25 CARD, 56 EST), byte-identical. Tests: pass_3.32.0_offline.tcl 90 PASS (the 3.31.6 archive
+  fails 9); pass_3.31.6 CODE pinned to its archive; pass_3.27.0's settings-write count reads the 3.31.6
+  archive (this pass adds the one write on purpose); chain green. A pre-tablet review found the octal
+  throw and the blank beverage_type (the core loads a missing one as {}); both fixed with tests.
+- Safety status: one write capability added: GA's own settings key `profile_book` (above). GA still
+  writes only its settings and last_recommendation.tdb. Read-only on SDB and history; no profile,
+  history or shot file is read.
+
+## v3.31.6 (no clamped ideal from a fit that does not track the grind) - 2026-12-05 - TABLET-VERIFIED (verify.sh PASS run 2; run 1 failed only on a stale "Grind Advisor 3.31.5" page pin in checks.json; log clean; the run's Bag stats capture shows the White bag as "No ideal yet" / "times not tracking grind", now 5 shots after the owner's 12-05 shot, R2 0.00)
+
+Base: v3.31.5 (archived, on the tablet). Patch, bugfix. Protocol lane (Bag stats + starting estimate).
+- Bug (found 2026-12-05): Bag stats read the White bag (The Coffee, Gentle and sweet) as "0.0 ideal
+  grind". Its 4 shots fit Theil-Sen -0.55 s/grind at R2 0.03; the trend ideal -3.07 misses the target
+  by 1.69 s at 0.0, under GA_REACH_TOL, so v3.18.1's "times not tracking grind" (out-of-reach only) did
+  not apply and the clamped end showed. `starting_estimate` used it too: a new bag from The Coffee
+  would have started "~0.0".
+- Fix: `_bag_data` sets the new key `reach_untracked 1` for a trusted fit whose ideal lies outside the
+  range, within GA_REACH_TOL, at R2 below GA_R2_MIN; the card reads "No ideal yet" / "times not
+  tracking grind" and `starting_estimate` skips it. In-range ideals keep their number at any R2 (a
+  plain R2 gate would also blank Malawi, Las Brumas, Pink Bourbon, Bl Blend and Baba Budan).
+- Replay (backtest_reach.py, new `--ga`, CARD and EST lines; 2026-12-05 pull, archive 3.31.5 vs
+  3.31.6): 291 POS and 31 BAG lines identical; 1 of 25 cards changes (White); 12 of 56 estimates: The
+  Coffee ~0.0 -> 12.2 (this profile), five other roasters' profile estimates 12.1 -> 12.2.
+- Tests: pass_3.31.6_offline.tcl 39 PASS (archived 3.31.5 fails 6); pass_3.31.5 CODE pinned to the
+  3.31.5 archive; pass_3.26.0's byte check drops only `reach_untracked 0`; chain green.
+- Safety status: no write added, moved or removed; GA still writes only its settings and
+  last_recommendation.tdb. Read-only on SDB and history.
+
+## v3.31.5 (a coarser grind never runs slower: a rising fit is refused) - 2026-12-05 - TABLET-VERIFIED (verify.sh PASS run 1; log clean; the run's History capture shows the White bag 2026-12-01 card as 10.5, finer by 0.5)
+
+Base: v3.31.4 (archived, on the tablet). Patch, bugfix. Protocol lane (engine). Owner 2026-12-05: "Yes, fix it".
+- Bug (owner report, White bag 2026-12-01 16:43): 15.1 s against 28 s was told 11.0 -> 12.5, "coarser by
+  1.5". Three shots (12.0 at 24.7 s, 11.4 at 15.0 s, 11.0 at 15.2 s, normalized) fitted +9.55 s/grind at
+  R2 0.83; `_compute_forecast` tested only |m| and R2, never the sign (v3.0.0: "direction learned").
+- Fix: GUARD 1b in `_compute_forecast`, after the R2 guard: m > 0 hands the shots to `_ladder_small` as
+  `regression_untrusted` (no new literal), reason "Shot times got slower as the grind got coarser on this
+  bag (slope +9.55 s/grind over 3 shots), so the fit was not used"; r2, m, b stay empty so the Curve view
+  never words a refused fit. That shot now reads 10.5, finer by 0.5 (the evidence limit: finest tried - 0.5).
+- Replay (backtest_reach.py on the 2026-12-04 tablet pull): 1 of 291 positions changes, that one; the four
+  older rising fits stay with the R2 guard, byte for byte. A second rule (never answer against the newest
+  shot) was backtested and rejected: worse twice as often as better on resampled shots.
+- README: a higher number is assumed coarser; a third refusal guard. Tests: pass_3.31.5_offline.tcl 20
+  PASS (archived 3.31.4 fails 9); pass_3.31.4 CODE / VERSION pinned to the 3.31.4 archive; chain green.
+- Safety status: no write added, moved or removed; GA still writes only its settings and
+  last_recommendation.tdb. Read-only on SDB and history.
+
 ## v3.31.4 (release of the de1app review work: comments, wording, screenshots) - 2026-10-21 - TABLET-VERIFIED (verify.sh PASS run 1 started 16:36 before the subtitle change, run 2 started 16:50 after it; startup mark logged, log clean; the toggle itself is the owner's check)
 
 Base: v3.31.3 (archived, on the tablet). Patch. Polish (comments, one UI string), no behaviour change; one version so the

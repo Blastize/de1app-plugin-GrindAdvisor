@@ -550,6 +550,7 @@ namespace eval ::plugins::GrindAdvisor {
             GrindAdvisor_settings conf_label text_body
             GrindAdvisor_settings conf_text text_body
             GrindAdvisor_settings conf_step text_body
+            GrindAdvisor_settings ga_target_note text_mut
             GrindAdvisor_settings rounding_value value_blue
             GrindAdvisor_settings popup_theme_value value_blue
             GrindAdvisor_settings enable_popup_value value_blue
@@ -1180,6 +1181,9 @@ namespace eval ::plugins::GrindAdvisor {
             }
             msg -ERROR "GrindAdvisor: could not save last recommendation to '$fn': $err"
         }
+        # v3.32.0: a save point for the profile book too (enabled only:
+        # the _active guard above has already returned while disabled).
+        _book_persist
     }
 
     proc load_last_recommendation {} {
@@ -1768,6 +1772,11 @@ namespace eval ::plugins::GrindAdvisor {
         if {[_popup_blocked]} { return }
         if {[_flow_active]} { return }
 
+        # v3.32.0: the profile the shot was pulled with, for the book.
+        # v3.34.0: noted before the analysis, so a copy never seen on the
+        # home screen (any skin but Lumen) is already in its family when
+        # its first shot is judged.
+        _book_note_loaded
         set rec [analyze_latest_shot]
 
         if {![dict get $rec ok]} {
@@ -1963,6 +1972,8 @@ namespace eval ::plugins::GrindAdvisor {
 
         set count 0
         set recent_errs {}
+        # v3.33.0: a variant (another yield on the usual title) is not counted.
+        set tk ""
         for {set pos 0} {$pos < $nrows} {incr pos} {
             set shot [_shot_from_row [lindex $rows $pos]]
             if {[dict size $shot] == 0} { continue }
@@ -1971,9 +1982,16 @@ namespace eval ::plugins::GrindAdvisor {
             } elseif {![_recipe_matches $current $shot]} {
                 continue
             }
+            if {[_variant_skip [lindex $rows $pos] $rows {} [lindex $rows 0] tk]} { continue }
             incr count
             if {[llength $recent_errs] < 4} {
-                lappend recent_errs [expr {abs([dict get $shot duration] - $target)}]
+                # v3.37.0: a counted 30 g shot is judged at its converted time.
+                set t [dict get $shot duration]
+                if {[_counts_converted [lindex $rows $pos]]} {
+                    set tc [lindex [_norm_time [lindex $rows $pos]] 0]
+                    if {$tc ne ""} { set t $tc }
+                }
+                lappend recent_errs [expr {abs($t - $target)}]
             }
         }
         if {$count < 2} { return [dict create ok 0] }
@@ -2239,6 +2257,9 @@ namespace eval ::plugins::GrindAdvisor {
         # math. bag_key comes from _shot_from_row via _forecast_rec.
         dict set rec bag_label [_bag_label $cur]
         dict set rec profile [string trim [_dget $cur profile]]
+        # v3.34.0: a copy's rec names its family's base (new key).
+        set fam [_family_base [dict get $rec profile]]
+        if {[_book_key $fam] ne [_book_key [dict get $rec profile]]} { dict set rec family $fam }
         dict set rec segment_by_profile [_segment_by_profile]
 
         # Display extras (shown only when present in SDB). Dose and yield come
@@ -2343,10 +2364,890 @@ namespace eval ::plugins::GrindAdvisor {
         set base [_normalize_key_parts $vals]
         if {$base eq ""} { return "" }
         if {[_segment_by_profile]} {
-            set p [_normalize_key_parts [list $profile]]
+            # v3.34.0: the family's base title (the title itself when it
+            # has no partner), so copies of a profile share its bag.
+            set p [_normalize_key_parts [list [_family_base $profile]]]
             if {$p ne ""} { append base "|" $p }
         }
         return $base
+    }
+
+    # ------------------------------------------------------------------
+    #  v3.32.0: the profile book (yield-variants design of 2026-12-05,
+    #  step 1, item 1). Per profile title: its type, pour signature, stage
+    #  lengths and stock parent, taken from the LIVE ::settings of the
+    #  loaded profile only (no profile, history or shot file is read).
+    #  Nothing reads it for a recommendation yet; a later pass links the
+    #  titles that pour alike (ristretto and lungo copies of the usual
+    #  profile) into one bag. Stored as settings(profile_book), a dict of
+    #  _book_key -> entry, written only by _book_persist at GA's two save
+    #  points (save_last_recommendation, refresh_from_history).
+    # ------------------------------------------------------------------
+
+    # 1 when v is a list of even length (a usable dict). Tested, never
+    # caught: compiled inside a proc, Tcl 8.6's `string is list` on a
+    # non-list leaves errorInfo set, so the two globals are put back
+    # (Lumen's _is_dict).
+    proc _book_is_dict {v} {
+        set keep {}
+        foreach g {errorInfo errorCode} {
+            if {[info exists ::$g]} { lappend keep $g [set ::$g] }
+        }
+        set ok [expr {[string is list $v] && [llength $v] % 2 == 0}]
+        foreach {g val} $keep { set ::$g $val }
+        return $ok
+    }
+
+    # The book entry for one profile's settings (a dict of ::settings keys),
+    # "" unless it is a settings_2a espresso profile (a missing
+    # beverage_type counts as espresso, as the core defaults it) with a
+    # title and every key the signature needs as a plain number. The
+    # signature is what the pour does: preinfusion flow and stop pressure,
+    # the two pressures, the flow limiter (its range only while it is on),
+    # the pause, and which stages exist; every number as %.2f, so "4" and
+    # "4.0" agree. Temperature is left out (Lumen's stepper changes the
+    # loaded profile in place), and so are the yield, the title and the
+    # notes. parent is the stock profile it was saved from
+    # (read_only_backup's profile_title), "" when that is unknown.
+    variable GA_BOOK_NUM {^[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)$}
+    proc _profile_entry {s} {
+        variable GA_BOOK_NUM
+        set re $GA_BOOK_NUM
+        if {![_book_is_dict $s]} { return "" }
+        if {![dict exists $s settings_profile_type] || [dict get $s settings_profile_type] ne "settings_2a"} {
+            return ""
+        }
+        if {[dict exists $s beverage_type] && ![_bev_type_is_espresso [dict get $s beverage_type]]} { return "" }
+        if {![dict exists $s profile_title]} { return "" }
+        set title [string trim [dict get $s profile_title]]
+        if {$title eq ""} { return "" }
+        # Each value a plain decimal, read with `scan`: Tcl 8.6 takes a
+        # leading zero ("08") for an invalid octal and format would throw.
+        set num [dict create]
+        foreach k {preinfusion_flow_rate preinfusion_stop_pressure espresso_pressure pressure_end
+                   maximum_flow insert_preinfusion_pause preinfusion_time espresso_hold_time
+                   espresso_decline_time} {
+            if {![dict exists $s $k]} { return "" }
+            set v [string trim [dict get $s $k]]
+            if {![regexp $re $v]} { return "" }
+            scan $v %f v
+            dict set num $k $v
+        }
+        set sig {}
+        foreach k {preinfusion_flow_rate preinfusion_stop_pressure espresso_pressure pressure_end maximum_flow} {
+            lappend sig $k [format %.2f [dict get $num $k]]
+        }
+        if {[dict get $num maximum_flow] > 0} {
+            if {![dict exists $s maximum_flow_range_default]} { return "" }
+            set v [string trim [dict get $s maximum_flow_range_default]]
+            if {![regexp $re $v]} { return "" }
+            scan $v %f v
+            lappend sig maximum_flow_range_default [format %.2f $v]
+        }
+        lappend sig insert_preinfusion_pause [expr {[dict get $num insert_preinfusion_pause] != 0}]
+        set on {}
+        set stages {}
+        foreach k {preinfusion_time espresso_hold_time espresso_decline_time} {
+            lappend on [expr {[dict get $num $k] > 0}]
+            lappend stages [format %.2f [dict get $num $k]]
+        }
+        lappend sig stages_on $on
+        set parent ""
+        if {[dict exists $s read_only_backup]} {
+            set b [dict get $s read_only_backup]
+            if {[_book_is_dict $b] && [dict exists $b profile_title]} {
+                set parent [string trim [dict get $b profile_title]]
+            }
+        }
+        return [dict create title $title type settings_2a sig $sig stages $stages parent $parent]
+    }
+
+    # The book's key for a title: the text a bag key holds for it.
+    proc _book_key {title} {
+        return [_normalize_key_parts [list $title]]
+    }
+
+    # Entries noted from the loaded profile and not yet written (book key
+    # -> entry); _book_persist writes and clears them.
+    variable _book_pending [dict create]
+    variable _book_bad_logged 0
+    # The ::settings keys _profile_entry reads (copied one by one: the
+    # home-screen path never copies the whole array).
+    variable GA_BOOK_KEYS {profile_title settings_profile_type beverage_type preinfusion_flow_rate
+        preinfusion_stop_pressure espresso_pressure pressure_end maximum_flow maximum_flow_range_default
+        insert_preinfusion_pause preinfusion_time espresso_hold_time espresso_decline_time read_only_backup}
+
+    # The stored book as a dict (book key -> entry), entries as stored (a
+    # later version's extra keys included). Unset or "" reads as empty;
+    # anything that is not a dict reads as empty too, logged once a session.
+    proc _book {} {
+        variable settings
+        variable _book_bad_logged
+        if {![info exists settings(profile_book)]} { return [dict create] }
+        set raw $settings(profile_book)
+        if {[_book_is_dict $raw]} { return $raw }
+        if {!$_book_bad_logged} {
+            set _book_bad_logged 1
+            msg "GrindAdvisor: profile_book unreadable, ignored"
+        }
+        return [dict create]
+    }
+
+    # Notes the loaded profile's entry in memory when it differs from the
+    # stored one, compared on this version's keys only (a later version's
+    # extra keys never cause a rewrite); drops a held entry that matches
+    # the book again. Never saves. Called on the home-screen path
+    # (current_bag_key) and after a shot is analysed (run): it reads
+    # ::settings only and opens nothing.
+    proc _book_note_loaded {} {
+        variable _book_pending
+        variable GA_BOOK_KEYS
+        set s [dict create]
+        foreach k $GA_BOOK_KEYS {
+            if {[info exists ::settings($k)]} { dict set s $k $::settings($k) }
+        }
+        set e [_profile_entry $s]
+        if {$e eq ""} { return }
+        set k [_book_key [dict get $e title]]
+        set book [_book]
+        set same 0
+        if {[dict exists $book $k]} {
+            set old [dict get $book $k]
+            if {[_book_is_dict $old]} {
+                set same 1
+                dict for {f v} $e {
+                    if {![dict exists $old $f] || [dict get $old $f] ne $v} {
+                        set same 0
+                        break
+                    }
+                }
+            }
+        }
+        if {$same} {
+            if {[dict exists $_book_pending $k]} { dict unset _book_pending $k }
+        } else {
+            dict set _book_pending $k $e
+        }
+        return
+    }
+
+    # Writes the held entries into settings(profile_book): only while GA is
+    # enabled, with one save_settings call, and only when an entry changed
+    # (the newest signature for a title replaces the stored one). Returns
+    # the number of entries written. Called only at GA's two save points
+    # (save_last_recommendation, refresh_from_history); never in preload.
+    # While GA is disabled the held entries stay in memory.
+    proc _book_persist {} {
+        variable settings
+        variable _book_pending
+        if {![_active]} { return 0 }
+        if {[dict size $_book_pending] == 0} { return 0 }
+        set book [_book]
+        set n 0
+        dict for {k e} $_book_pending {
+            if {[dict exists $book $k] && [dict get $book $k] eq $e} { continue }
+            dict set book $k $e
+            incr n
+        }
+        set _book_pending [dict create]
+        if {$n > 0} {
+            set settings(profile_book) $book
+            save_settings
+        }
+        return $n
+    }
+
+    # One Diagnostics line for a book entry: "Title: 6 to 4 bar, limit 4
+    # ml/s, stages 20/16/30 s, from Parent" ("no flow limit" with the
+    # limiter off; no "from" without a parent). An entry this version
+    # cannot read (another type, a later version's shape) says so. The line
+    # stays inside GA_BOOK_LINE_MAX characters, the Diagnostics page's wrap
+    # width: a long title is cut ("~"), then the parent, which is dropped
+    # when too little room is left for it.
+    variable GA_BOOK_LINE_MAX 115
+    proc _book_line {key e} {
+        variable GA_BOOK_NUM
+        variable GA_BOOK_LINE_MAX
+        set title $key
+        set parent ""
+        set what "recorded by a newer version"
+        if {[_book_is_dict $e]} {
+            if {[dict exists $e title]} { set title [dict get $e title] }
+            set f [dict create]
+            if {[dict exists $e type] && [dict get $e type] eq "settings_2a"
+                && [dict exists $e sig] && [dict exists $e stages] && [dict exists $e parent]
+                && [_book_is_dict [dict get $e sig]]
+                && [regexp {^(\S+) (\S+) (\S+)$} [dict get $e stages] -> s1 s2 s3]} {
+                set sig [dict get $e sig]
+                foreach k {espresso_pressure pressure_end maximum_flow} {
+                    if {[dict exists $sig $k]} { dict set f $k [dict get $sig $k] }
+                }
+                dict set f s1 $s1
+                dict set f s2 $s2
+                dict set f s3 $s3
+            }
+            # A hand-edited value may carry a leading zero: read with scan.
+            set ok [expr {[dict size $f] == 6}]
+            set g [dict create]
+            dict for {k v} $f {
+                if {![regexp $GA_BOOK_NUM $v]} {
+                    set ok 0
+                    break
+                }
+                scan $v %f n
+                dict set g $k $n
+            }
+            if {$ok} {
+                set what "[_fmt_num [dict get $g espresso_pressure]] to [_fmt_num [dict get $g pressure_end]] bar"
+                if {[dict get $g maximum_flow] > 0} {
+                    append what ", limit [_fmt_num [dict get $g maximum_flow]] ml/s"
+                } else {
+                    append what ", no flow limit"
+                }
+                append what ", stages [_fmt_num [dict get $g s1]]/[_fmt_num [dict get $g s2]]/[_fmt_num [dict get $g s3]] s"
+                set parent [dict get $e parent]
+            }
+        }
+        set room [expr {$GA_BOOK_LINE_MAX - [string length ": $what"]}]
+        if {[string length $title] > $room} {
+            set title "[string range $title 0 [expr {$room - 2}]]~"
+        }
+        set line "$title: $what"
+        if {$parent ne ""} {
+            set room [expr {$GA_BOOK_LINE_MAX - [string length "$line, from "]}]
+            if {$room >= 8} {
+                if {[string length $parent] > $room} {
+                    set parent "[string range $parent 0 [expr {$room - 2}]]~"
+                }
+                append line ", from $parent"
+            }
+        }
+        return $line
+    }
+
+    # ------------------------------------------------------------------
+    #  v3.34.0: profile families (yield-variants design 5.1 and 9 Q1,
+    #  step 1, item 3). Copies of a profile that pour alike (the owner's
+    #  G&S R1.6 and G&S R1, saved from Gentle and sweet with another yield
+    #  and shorter stages) are one family: their bag key holds the
+    #  family's base title, so they share the bag, its grind and its
+    #  usual yield. Two book entries link when both are settings_2a with
+    #  equal signatures, and either their stage lengths are equal, or they
+    #  share a stock parent and their goal-pressure curves over the first
+    #  GA_FAMILY_HORIZON_S seconds differ by at most GA_FAMILY_PT_TOL of
+    #  the reference's area. The base is the member named like the parent,
+    #  else the first by title (never read from SDB: the base is on the
+    #  home-screen key path). A title with no partner keeps its own
+    #  key, exactly as before; with segment_by_profile off families are
+    #  not used. Entries come from the stored book plus the held note of
+    #  the loaded title (_book_view); no profile file is read.
+    # ------------------------------------------------------------------
+    variable GA_FAMILY_PT_TOL 0.05
+    variable GA_FAMILY_HORIZON_S 30
+    variable GA_PI_MODEL_S 4.5
+
+    # Book key -> {base_title member_keys} ({} = no partner), valid while
+    # the merged view is the one _family_sync last saw; dropped by
+    # invalidate_bag_rec_cache too.
+    variable _fam_memo [dict create]
+    # Title as given -> its base title, dropped with _fam_memo.
+    variable _fam_tmemo [dict create]
+    variable _fam_raw ""
+    variable _fam_pe ""
+
+    # The goal pressure (bar) at 0.5 s steps over 0..GA_FAMILY_HORIZON_S
+    # for a book entry: a linear ramp from 0 to the preinfusion stop
+    # pressure over GA_PI_MODEL_S (the measured preinfusion; the stage's
+    # own length only caps it), the espresso pressure for the hold, a
+    # linear decline to the end pressure, then the end pressure. {} when
+    # the entry's numbers cannot be read.
+    proc _goal_pressure_curve {e} {
+        variable GA_FAMILY_HORIZON_S
+        variable GA_PI_MODEL_S
+        variable GA_BOOK_NUM
+        if {![_book_is_dict $e] || ![dict exists $e sig] || ![dict exists $e stages]} { return {} }
+        set sig [dict get $e sig]
+        if {![_book_is_dict $sig]} { return {} }
+        set v {}
+        foreach k {preinfusion_stop_pressure espresso_pressure pressure_end} {
+            if {![dict exists $sig $k] || ![regexp $GA_BOOK_NUM [dict get $sig $k]]} { return {} }
+            scan [dict get $sig $k] %f n
+            lappend v $n
+        }
+        set st [dict get $e stages]
+        if {![regexp {^(\S+) (\S+) (\S+)$} $st]} { return {} }
+        foreach n $st {
+            if {![regexp $GA_BOOK_NUM $n]} { return {} }
+            scan $n %f n
+            lappend v $n
+        }
+        lassign $v p_pi p_es p_end s_pi s_hold s_dec
+        set ramp [expr {min($GA_PI_MODEL_S, max($s_pi, 0.0))}]
+        set hold [expr {max($s_hold, 0.0)}]
+        set dec [expr {max($s_dec, 0.0)}]
+        set out {}
+        set n [expr {int(round($GA_FAMILY_HORIZON_S * 2))}]
+        for {set k 0} {$k <= $n} {incr k} {
+            set t [expr {$k * 0.5}]
+            if {$ramp > 0 && $t <= $ramp} {
+                lappend out [expr {$p_pi * $t / $ramp}]
+            } elseif {$t <= $ramp + $hold} {
+                lappend out $p_es
+            } elseif {$t <= $ramp + $hold + $dec} {
+                lappend out [expr {$p_es + ($p_end - $p_es) * ($t - $ramp - $hold) / $dec}]
+            } else {
+                lappend out $p_end
+            }
+        }
+        return $out
+    }
+
+    # 1 when book entries a and b pour alike (see the block comment). For
+    # stages that differ, the reference is the entry named like the shared
+    # parent, else the one whose title sorts first.
+    proc _same_family {a b} {
+        variable GA_FAMILY_PT_TOL
+        foreach e [list $a $b] {
+            if {![_book_is_dict $e]} { return 0 }
+            foreach f {title type sig stages parent} {
+                if {![dict exists $e $f]} { return 0 }
+            }
+            if {[dict get $e type] ne "settings_2a"} { return 0 }
+        }
+        if {[dict get $a sig] ne [dict get $b sig]} { return 0 }
+        set ca [_goal_pressure_curve $a]
+        set cb [_goal_pressure_curve $b]
+        if {[llength $ca] == 0 || [llength $cb] == 0} { return 0 }
+        if {[dict get $a stages] eq [dict get $b stages]} { return 1 }
+        set p [_book_key [dict get $a parent]]
+        if {$p eq "" || $p ne [_book_key [dict get $b parent]]} { return 0 }
+        set ref $ca
+        if {[_book_key [dict get $a title]] ne $p
+            && ([_book_key [dict get $b title]] eq $p
+                || [string compare [dict get $b title] [dict get $a title]] < 0)} {
+            set ref $cb
+        }
+        set d 0.0
+        set s 0.0
+        foreach x $ca y $cb r $ref {
+            set d [expr {$d + abs($x - $y)}]
+            set s [expr {$s + $r}]
+        }
+        if {$s <= 0} { return 0 }
+        return [expr {$d / $s <= $GA_FAMILY_PT_TOL + 1e-9}]
+    }
+
+    # The book as the family code sees it (book key -> entry): the stored
+    # settings_2a entries plus the held note of the loaded title only.
+    proc _book_view {} {
+        variable _book_pending
+        set view [dict create]
+        dict for {k e} [_book] {
+            if {[_book_is_dict $e] && [dict exists $e type] && [dict get $e type] eq "settings_2a"} {
+                dict set view $k $e
+            }
+        }
+        set lk [_book_key [_current_profile]]
+        if {$lk ne "" && [dict exists $_book_pending $lk]} {
+            dict set view $lk [dict get $_book_pending $lk]
+        }
+        return $view
+    }
+
+    # Drops the family memo and the usual-yield table when the merged view
+    # changed (the stored book, or the loaded title's held note) since the
+    # last call. Two compares; opens nothing.
+    proc _family_sync {} {
+        variable settings
+        variable _book_pending
+        variable _fam_memo
+        variable _fam_raw
+        variable _fam_pe
+        variable _usual_ready
+        variable _usual_fetched
+        variable _fam_tmemo
+        set raw ""
+        if {[info exists settings(profile_book)]} { set raw $settings(profile_book) }
+        set pe ""
+        if {[dict size $_book_pending] > 0} {
+            set lk [_book_key [_current_profile]]
+            if {$lk ne "" && [dict exists $_book_pending $lk]} { set pe [dict get $_book_pending $lk] }
+        }
+        if {$raw eq $_fam_raw && $pe eq $_fam_pe} { return }
+        set _fam_raw $raw
+        set _fam_pe $pe
+        set _fam_memo [dict create]
+        set _fam_tmemo [dict create]
+        set _usual_ready 0
+        set _usual_fetched 0
+    }
+
+    # {base_title member_keys} for book key k, or {} when k has no partner
+    # (or no settings_2a entry). Members: the entries of k's signature
+    # linked to k by _same_family, directly or through another member.
+    # The base: the member named like a member's parent, else the first by
+    # title. Memoized for every member; reads no SDB and opens nothing.
+    proc _family_of {k} {
+        variable _fam_memo
+        if {[dict exists $_fam_memo $k]} { return [dict get $_fam_memo $k] }
+        set view [_book_view]
+        if {![dict exists $view $k] || ![dict exists [dict get $view $k] sig]} {
+            dict set _fam_memo $k {}
+            return {}
+        }
+        set sig [dict get $view $k sig]
+        set rest {}
+        dict for {k2 e2} $view {
+            if {$k2 ne $k && [dict exists $e2 sig] && [dict get $e2 sig] eq $sig} { lappend rest $k2 }
+        }
+        set members [list $k]
+        set queue [list $k]
+        while {[llength $queue] > 0 && [llength $rest] > 0} {
+            set q [lindex $queue 0]
+            set queue [lrange $queue 1 end]
+            set left {}
+            foreach c $rest {
+                if {[_same_family [dict get $view $q] [dict get $view $c]]} {
+                    lappend members $c
+                    lappend queue $c
+                } else {
+                    lappend left $c
+                }
+            }
+            set rest $left
+        }
+        if {[llength $members] < 2} {
+            dict set _fam_memo $k {}
+            return {}
+        }
+        set parents {}
+        foreach m $members {
+            set p [_book_key [dict get $view $m parent]]
+            if {$p ne ""} { lappend parents $p }
+        }
+        set pool {}
+        foreach m $members {
+            if {$m in $parents} { lappend pool $m }
+        }
+        if {[llength $pool] == 0} { set pool $members }
+        # Final review: the first by title, not the most-pulled, so the key
+        # path never reads SDB and a family's key never moves with shots
+        # (the bag's name, _family_title, still follows the most-pulled).
+        set byt {}
+        foreach m $pool { lappend byt [list [dict get $view $m title] $m] }
+        set best [lindex [lsort -index 0 $byt] 0 1]
+        set f [list [dict get $view $best title] $members]
+        foreach m $members { dict set _fam_memo $m $f }
+        return $f
+    }
+
+    # The base title of a profile title's family, or the title itself when
+    # it has no partner, no settings_2a book entry, or segment_by_profile
+    # is off (families unused).
+    proc _family_base {title} {
+        variable _fam_tmemo
+        variable _fam_memo
+        _family_sync
+        if {![_segment_by_profile]} { return $title }
+        if {[dict exists $_fam_tmemo $title]} { return [dict get $_fam_tmemo $title] }
+        set k [_book_key $title]
+        if {$k eq ""} { return $title }
+        set f [_family_of $k]
+        set b $title
+        if {[llength $f] > 0} { set b [lindex $f 0] }
+        dict set _fam_tmemo $title $b
+        return $b
+    }
+
+    # The book key of a title's family base: the text its bag key holds.
+    proc _family_key {title} {
+        return [_book_key [_family_base $title]]
+    }
+
+    # The title a family's bag is named by (Bag stats, History, the rec's
+    # bag_label): its most-pulled member in the usual-yield window, the
+    # base on a tie or without rows; the title itself without a family.
+    proc _family_title {title} {
+        variable _usual_rows
+        set base [_family_base $title]
+        if {![_segment_by_profile]} { return $title }
+        set f [_family_of [_book_key $title]]
+        if {[llength $f] == 0} { return $title }
+        if {![_usual_fetch]} { return $base }
+        set view [_book_view]
+        set bn 0
+        set bk [_book_key $base]
+        if {[dict exists $_usual_rows $bk]} { set bn [dict get $_usual_rows $bk] }
+        set best $base
+        set byt {}
+        foreach m [lindex $f 1] {
+            if {[dict exists $view $m]} { lappend byt [list [dict get $view $m title] $m] }
+        }
+        foreach tm [lsort -index 0 $byt] {
+            set c 0
+            if {[dict exists $_usual_rows [lindex $tm 1]]} { set c [dict get $_usual_rows [lindex $tm 1]] }
+            if {$c > $bn} {
+                set bn $c
+                set best [lindex $tm 0]
+            }
+        }
+        return $best
+    }
+
+    # ------------------------------------------------------------------
+    #  v3.33.0: same title, other yield (yield-variants design 5.2-5.3,
+    #  step 1, item 2). The machine never sees the yield: the app stops
+    #  the shot at the set weight, so a ristretto is the same pour stopped
+    #  earlier. On 253 of the owner's 38 g pours a pour that reaches 38 g
+    #  at T stops at about T x (Y + 28) / 66 for set yield Y, so a cup
+    #  with set yield Y is expected at target x (Y + GA_YIELD_OFFSET_G) /
+    #  (usual + GA_YIELD_OFFSET_G). The usual yield of a profile title is
+    #  its most-pulled whole-gram set yield in the newest GA_FETCH_LIMIT
+    #  valid rows, with at least GA_USUAL_MIN_SHOTS shots and
+    #  GA_USUAL_MIN_RATIO times the runner-up; a shot more than
+    #  GA_YIELD_SAME_G from it is a variant. Variants never move a bag's
+    #  grind (skipped beside the outlier test). Only for titles the
+    #  profile book records as settings_2a; anything else behaves as
+    #  before. v3.35.1: on every bag (the takeover rule is gone, see
+    #  _variant_skip).
+    # ------------------------------------------------------------------
+    variable GA_YIELD_OFFSET_G 28
+    variable GA_YIELD_MIN_G 15
+    variable GA_YIELD_MAX_G 60
+    variable GA_YIELD_SAME_G 1.0
+    variable GA_USUAL_MIN_SHOTS 4
+    variable GA_USUAL_MIN_RATIO 2
+
+    # Book key -> usual yield (a whole number of grams as a double), for
+    # every settings_2a title of the window that has one; built by one
+    # read and dropped with the bag cache (invalidate_bag_rec_cache).
+    variable _usual_cache [dict create]
+    variable _usual_ready 0
+    # v3.34.0: the window's counts per book key, read once for the usual
+    # yields and the family bases: valid rows, and rows per whole gram.
+    variable _usual_rows [dict create]
+    variable _usual_grams [dict create]
+    variable _usual_fetched 0
+    # v3.37.0: the window's set doses per book key and whole gram of yield
+    # ("key\ngram" -> doses), and the family's usual dose (_usual_dose).
+    variable _usual_doses [dict create]
+    variable _usual_dcache [dict create]
+
+    # ------------------------------------------------------------------
+    #  v3.37.0: 30 g shots count (yield-variants design 5.4 step 2, for
+    #  30 g only; owner 2026-12-20 "Yes, count 30 g now"). A variant whose
+    #  set yield is within GA_COUNT_BAND_G of GA_COUNT_YIELD_G and whose
+    #  dose is within GA_COUNT_DOSE_G of its family's usual dose (Q3) is a
+    #  counted shot: _norm_time converts its time to the usual yield,
+    #  t x (usual + GA_YIELD_OFFSET_G) / (set + GA_YIELD_OFFSET_G), after
+    #  the weighing correction, and it is no longer a variant (_is_variant),
+    #  so it feeds the fit, the ladder, n, confidence and Bag stats like any
+    #  shot. 17 real 30 g shots back it; replaying 253 of the owner's 38 g
+    #  pours as 30 g stops puts the conversion within about 0.7 s. 1:1s
+    #  (20 g) and lungos stay behind the real-shot gate of design 5.4.
+    # ------------------------------------------------------------------
+    variable GA_COUNT_YIELD_G 30.0
+    variable GA_COUNT_BAND_G 2.0
+    variable GA_COUNT_DOSE_G 1.0
+
+    # Reads the newest GA_FETCH_LIMIT valid rows once and counts them per
+    # settings_2a title of the merged view (_book_view). With no such
+    # title SDB is not read. 0 when there is no source (nothing is kept,
+    # the next call tries again), else 1.
+    proc _usual_fetch {} {
+        variable _usual_rows
+        variable _usual_grams
+        variable _usual_doses
+        variable _usual_fetched
+        variable GA_FETCH_LIMIT
+        if {$_usual_fetched} { return 1 }
+        set view [_book_view]
+        if {[dict size $view] == 0} {
+            set _usual_rows [dict create]
+            set _usual_grams [dict create]
+            set _usual_doses [dict create]
+            set _usual_fetched 1
+            return 1
+        }
+        lassign [locate_shot_source] db table fields
+        if {$db eq "" || $table eq ""} { return 0 }
+        set rows [_filter_valid_rows [_fetch_recent $db $table $fields $GA_FETCH_LIMIT] $fields]
+        set nr [dict create]
+        set counts [dict create]
+        set doses [dict create]
+        foreach r $rows {
+            set k [_book_key [_dget $r profile]]
+            if {![dict exists $view $k]} { continue }
+            dict incr nr $k
+            set y [_to_float [_dget $r set_yield]]
+            if {$y eq "" || $y <= 0} { continue }
+            set g [expr {int(round($y))}]
+            set c 0
+            if {[dict exists $counts $k $g]} { set c [dict get $counts $k $g] }
+            dict set counts $k $g [incr c]
+            # v3.37.0: the set doses per whole gram of yield (_usual_dose).
+            set d [_to_float [_dget $r dose]]
+            if {$d ne "" && $d > 0} { dict lappend doses "$k\n$g" $d }
+        }
+        set _usual_rows $nr
+        set _usual_grams $counts
+        set _usual_doses $doses
+        set _usual_fetched 1
+        return 1
+    }
+
+    # v3.34.0: per family. The window's per-title counts (_usual_fetch:
+    # settings_2a titles of the merged view only; with none SDB is not
+    # read) add up under each title's family key.
+    proc _usual_build {} {
+        variable _usual_cache
+        variable _usual_ready
+        variable _usual_grams
+        variable _usual_doses
+        variable _usual_dcache
+        variable GA_USUAL_MIN_SHOTS
+        variable GA_USUAL_MIN_RATIO
+        _family_sync
+        # No source: nothing is cached, the next lookup tries again.
+        if {![_usual_fetch]} { return }
+        set counts [dict create]
+        dict for {tk byg} $_usual_grams {
+            set k [_family_key $tk]
+            dict for {g c} $byg {
+                if {[dict exists $counts $k $g]} { incr c [dict get $counts $k $g] }
+                dict set counts $k $g $c
+            }
+        }
+        set out [dict create]
+        dict for {k byg} $counts {
+            set best ""
+            set bn 0
+            set second 0
+            dict for {g c} $byg {
+                if {$c > $bn} {
+                    set second $bn
+                    set bn $c
+                    set best $g
+                } elseif {$c > $second} {
+                    set second $c
+                }
+            }
+            if {$bn >= $GA_USUAL_MIN_SHOTS && $bn >= $GA_USUAL_MIN_RATIO * $second} {
+                dict set out $k [expr {double($best)}]
+            }
+        }
+        # v3.37.0: a family's usual dose is the median set dose of its
+        # rows at the usual yield, in the same window.
+        set dout [dict create]
+        set dall [dict create]
+        dict for {kg ds} $_usual_doses {
+            lassign [split $kg "\n"] tk g
+            set k [_family_key $tk]
+            if {![dict exists $out $k] || $g != int([dict get $out $k])} { continue }
+            dict lappend dall $k {*}$ds
+        }
+        dict for {k ds} $dall { dict set dout $k [_median $ds] }
+        set _usual_cache $out
+        set _usual_dcache $dout
+        set _usual_ready 1
+    }
+
+    # v3.37.0: the usual set dose of a profile title's family (grams), or
+    # "" (no usual yield, or no dose recorded at it).
+    proc _usual_dose {title} {
+        variable _usual_dcache
+        variable _usual_ready
+        set k [_family_key $title]
+        if {$k eq ""} { return "" }
+        if {!$_usual_ready} { _usual_build }
+        if {[dict exists $_usual_dcache $k]} { return [dict get $_usual_dcache $k] }
+        return ""
+    }
+
+    # The usual set yield of a profile title's family (grams, e.g. 38.0),
+    # or "" (v3.34.0: one value for every member of a family).
+    proc _usual_yield {title} {
+        variable _usual_cache
+        variable _usual_ready
+        set k [_family_key $title]
+        if {$k eq ""} { return "" }
+        if {!$_usual_ready} { _usual_build }
+        if {[dict exists $_usual_cache $k]} { return [dict get $_usual_cache $k] }
+        return ""
+    }
+
+    # Seconds a cup with set yield y is expected at, given the usual yield
+    # u (the target is u's time); "" outside GA_YIELD_MIN_G..GA_YIELD_MAX_G.
+    proc _cup_expect {y u} {
+        variable GA_YIELD_OFFSET_G
+        variable GA_YIELD_MIN_G
+        variable GA_YIELD_MAX_G
+        set y [_to_float $y]
+        set u [_to_float $u]
+        if {$y eq "" || $u eq "" || $u <= 0} { return "" }
+        if {$y < $GA_YIELD_MIN_G || $y > $GA_YIELD_MAX_G} { return "" }
+        return [expr {[_forecast_target] * ($y + $GA_YIELD_OFFSET_G) / double($u + $GA_YIELD_OFFSET_G)}]
+    }
+
+    # ------------------------------------------------------------------
+    #  v3.35.0: say it before the shot (yield-variants design 5.5 and 9
+    #  Q2, step 1 item 4). The loaded profile's live set yield (Lumen's
+    #  stepper and the saved copies both write final_desired_shot_weight,
+    #  design 6 I1) against its family's usual yield. Computed per call on
+    #  a copy of the rec: never saved, never in the bag cache.
+    # ------------------------------------------------------------------
+
+    # The loaded cup: {yield Y expect E usual U} when a settings_2a
+    # espresso profile is loaded whose family has a usual yield U and its
+    # set yield Y is more than GA_YIELD_SAME_G from it (E = _cup_expect,
+    # "" outside GA_YIELD_MIN_G..GA_YIELD_MAX_G); else "". Reads ::settings;
+    # the usual yield costs one SDB window read per cache drop (none with
+    # an empty book; again on a profile switch while a copy's note is not
+    # in the book yet). With no shot source the table cannot be built and
+    # nothing is kept, so a failed build is retried only every
+    # GA_LOADED_RETRY_S (final review: not on every 200 ms tick).
+    variable GA_LOADED_RETRY_S 30
+    variable _lc_retry_at 0
+    proc _loaded_cup {} {
+        variable GA_YIELD_SAME_G
+        variable GA_LOADED_RETRY_S
+        variable _lc_retry_at
+        variable _usual_ready
+        if {![info exists ::settings(settings_profile_type)] \
+                || $::settings(settings_profile_type) ne "settings_2a"} { return "" }
+        if {[info exists ::settings(beverage_type)] && ![_bev_type_is_espresso $::settings(beverage_type)]} {
+            return ""
+        }
+        if {![info exists ::settings(final_desired_shot_weight)]} { return "" }
+        set y [_to_float $::settings(final_desired_shot_weight)]
+        if {$y eq "" || $y <= 0} { return "" }
+        set title [string trim [_current_profile]]
+        if {$title eq ""} { return "" }
+        _family_sync
+        if {!$_usual_ready && [clock seconds] < $_lc_retry_at} { return "" }
+        set u [_usual_yield $title]
+        if {!$_usual_ready} {
+            set _lc_retry_at [expr {[clock seconds] + $GA_LOADED_RETRY_S}]
+            return ""
+        }
+        if {$u eq ""} { return "" }
+        if {abs($y - $u) <= $GA_YIELD_SAME_G + 1e-9} { return "" }
+        return [dict create yield $y expect [_cup_expect $y $u] usual $u]
+    }
+
+    # A copy of a bag's rec for the tile when a cup is loaded: plain.short
+    # names the loaded cup's expected time ("20 g out loaded: expect about
+    # 20 s"; outside 15-60 g "65 g out loaded: 28 s is for 38 g out") and
+    # the new key loaded_cup holds _loaded_cup's dict. Every other key,
+    # the move included, is the bag's. Any other rec comes back as it is,
+    # and so does one whose line already says more (final review, as in
+    # _plain_words): a choke leads, and a rec about this very cup (the 1:1
+    # just pulled, still loaded) keeps "20 g out, expect about 20 s: not
+    # counted".
+    proc _loaded_cup_rec {rec} {
+        variable GA_YIELD_SAME_G
+        if {![dict exists $rec ok] || ![string is true -strict [dict get $rec ok]]} { return $rec }
+        if {[_choke_line $rec] ne ""} { return $rec }
+        set lc [_loaded_cup]
+        if {$lc eq ""} { return $rec }
+        # v3.37.0: a counted 30 g rec (_counted_how) is about its cup too.
+        if {([_is_cup_rec $rec] || [_counted_how $rec] ne "") \
+                && abs([dict get $rec cup_yield] - [dict get $lc yield]) <= $GA_YIELD_SAME_G + 1e-9} {
+            return $rec
+        }
+        set y [_num1 [dict get $lc yield]]
+        set e [dict get $lc expect]
+        if {$e eq ""} {
+            set line "$y g out loaded: [_num1 [_forecast_target]] s is for [_num1 [dict get $lc usual]] g out"
+        } else {
+            set line "$y g out loaded: expect about [expr {int(round($e))}] s"
+        }
+        dict set rec loaded_cup $lc
+        dict set rec plain short $line
+        return $rec
+    }
+
+    # The main page's caption under the target stepper: which yield the
+    # target time is for ("28 s is for 38 g out, your usual"), and the
+    # loaded cup when there is one (". Loaded: 20 g out, about 20 s"; no
+    # time outside 15-60 g). "" without a loaded settings_2a espresso
+    # profile or a usual yield. may_read 0 (the page's load): only from the
+    # cached usual-yield table, "" when it is not built yet (show fills it).
+    # It notes the loaded profile first (memory only, as current_bag_key
+    # does on Lumen's tick), so on any skin a copy not yet in the book is
+    # named with its family's usual yield (final review).
+    proc _target_note {{may_read 1}} {
+        variable _usual_ready
+        _book_note_loaded
+        if {![info exists ::settings(settings_profile_type)] \
+                || $::settings(settings_profile_type) ne "settings_2a"} { return "" }
+        if {[info exists ::settings(beverage_type)] && ![_bev_type_is_espresso $::settings(beverage_type)]} {
+            return ""
+        }
+        set title [string trim [_current_profile]]
+        if {$title eq ""} { return "" }
+        if {!$may_read} {
+            _family_sync
+            if {!$_usual_ready} { return "" }
+        }
+        set u [_usual_yield $title]
+        if {$u eq ""} { return "" }
+        set t "[_num1 [_forecast_target]] s is for [_num1 $u] g out, your usual"
+        set lc [_loaded_cup]
+        if {$lc eq ""} { return $t }
+        append t ". Loaded: [_num1 [dict get $lc yield]] g out"
+        set e [dict get $lc expect]
+        if {$e ne ""} { append t ", about [expr {int(round($e))}] s" }
+        return $t
+    }
+
+    # 1 when the row's title has a usual yield and the row's set yield is
+    # more than GA_YIELD_SAME_G from it; 0 without a set yield. (v3.37.0:
+    # this was _is_variant; a counted 30 g shot is off-yield, not a variant.)
+    proc _is_off_yield {row} {
+        variable GA_YIELD_SAME_G
+        set y [_to_float [_dget $row set_yield]]
+        if {$y eq "" || $y <= 0} { return 0 }
+        set u [_usual_yield [_dget $row profile]]
+        if {$u eq ""} { return 0 }
+        return [expr {abs($y - $u) > $GA_YIELD_SAME_G + 1e-9}]
+    }
+
+    # v3.37.0: 1 when an off-yield row counts, converted (_norm_time): its
+    # set yield within GA_COUNT_BAND_G of GA_COUNT_YIELD_G and its set
+    # dose within GA_COUNT_DOSE_G of the family's usual dose (design Q3).
+    proc _counts_converted {row} {
+        variable GA_COUNT_YIELD_G
+        variable GA_COUNT_BAND_G
+        variable GA_COUNT_DOSE_G
+        if {![_is_off_yield $row]} { return 0 }
+        set y [_to_float [_dget $row set_yield]]
+        if {abs($y - $GA_COUNT_YIELD_G) > $GA_COUNT_BAND_G + 1e-9} { return 0 }
+        set d [_to_float [_dget $row dose]]
+        set ud [_usual_dose [_dget $row profile]]
+        if {$d eq "" || $ud eq ""} { return 0 }
+        return [expr {abs($d - $ud) <= $GA_COUNT_DOSE_G + 1e-9}]
+    }
+
+    # 1 when the row is pulled at another yield than its family's usual and
+    # does not count (a 1:1, a lungo; v3.37.0: 30 g shots count).
+    proc _is_variant {row} {
+        if {![_is_off_yield $row]} { return 0 }
+        return [expr {![_counts_converted $row]}]
+    }
+
+    # The one test every fit and count site makes beside _is_outlier: 1
+    # when row r is a variant. v3.35.1 (owner 2026-12-20): the takeover
+    # rule (a bag pulled mostly at one other yield was judged as before)
+    # is gone. Once 3.34.0 put the owner's G&S R1.6 / G&S R1 copies on
+    # Gentle and sweet's bag it fired on the Supernatural bag (2 x 38 g,
+    # then 3 x 30 g) and read its 30 g shots against 28 s: "on target,
+    # finer by 0.3" for a shot expected at about 25 s. In step 1 a variant
+    # never moves the grind on any bag; judging a bag on another yield
+    # needs step 2's conversion. The arguments are kept so the six callers
+    # stay as they are (their `tk` memo is now unused).
+    proc _variant_skip {r rows fields cur tkv} {
+        return [_is_variant $r]
     }
 
     proc _bag_key {row} {
@@ -2377,7 +3278,8 @@ namespace eval ::plugins::GrindAdvisor {
         # roaster, profile; the profile was set off with an em dash.
         set label [join $parts " [_char middot] "]
         if {[_segment_by_profile]} {
-            set p [string trim [_dget $row profile]]
+            # v3.34.0: a family's bag is named by its most-pulled title.
+            set p [string trim [_family_title [string trim [_dget $row profile]]]]
             if {$p ne ""} {
                 if {$label eq ""} { return $p }
                 append label " [_char middot] $p"
@@ -2458,6 +3360,8 @@ namespace eval ::plugins::GrindAdvisor {
         if {[_segment_by_profile] && [_text_is_nonespresso $profile]} {
             return ""
         }
+        # v3.32.0: the loaded profile's book entry, held in memory only.
+        _book_note_loaded
         return [_compose_bag_key [_current_bag_values] $profile]
     }
 
@@ -2607,7 +3511,8 @@ namespace eval ::plugins::GrindAdvisor {
         set bv [_current_bag_values]
         set cur_bean    [_normalize_key_parts [list [_dget $bv bean]]]
         set cur_roaster [_normalize_key_parts [list [_dget $bv roaster]]]
-        set cur_profile [_normalize_key_parts [list [_current_profile]]]
+        # v3.34.0: the profile's family, as the bag key holds it.
+        set cur_profile [_family_key [_current_profile]]
 
         # Candidates: converged fit, same profile, and not this bag. If the
         # loaded bag has ANY shots the estimate does not apply -- the normal
@@ -2618,9 +3523,11 @@ namespace eval ::plugins::GrindAdvisor {
             if {![dict get $bag trusted]} { continue }
             # v3.18.0: a bag whose fit puts the target outside the grinder
             # range has no real ideal (only the clamped end); never seed a
-            # new bag from it -- assessed or not (v3.18.2).
-            if {[_dget $bag reach_out] eq "1" || [_dget $bag reach_unassessed] eq "1"} { continue }
-            if {[_normalize_key_parts [list [dict get $bag profile]]] ne $cur_profile} { continue }
+            # new bag from it -- assessed or not (v3.18.2). v3.31.6: nor from a
+            # clamped end whose fit does not track the grind (reach_untracked).
+            if {[_dget $bag reach_out] eq "1" || [_dget $bag reach_unassessed] eq "1"
+                || [_dget $bag reach_untracked] eq "1"} { continue }
+            if {[_family_key [dict get $bag profile]] ne $cur_profile} { continue }
             lappend cands $bag
         }
         if {[llength $cands] == 0} {
@@ -2857,7 +3764,9 @@ namespace eval ::plugins::GrindAdvisor {
         variable GA_PLATEAU_DG
         variable GA_PLATEAU_DT
         set ok {}
+        set tk ""
         foreach r $rows {
+            if {[_variant_skip $r $rows {} [lindex $rows 0] tk]} { continue }
             if {[_is_outlier $r] || [dict size [_choke_info $r]] > 0} { continue }
             set sh [_shot_from_row $r]
             if {[dict size $sh] == 0} { continue }
@@ -2913,7 +3822,9 @@ namespace eval ::plugins::GrindAdvisor {
         set ms {}
         foreach brows $bags {
             set pts {}
+            set tk ""
             foreach r $brows {
+                if {[_variant_skip $r $brows {} [lindex $brows 0] tk]} { continue }
                 if {[_is_outlier $r]} { continue }
                 lassign [_norm_time $r] tn active
                 if {$tn eq ""} { continue }
@@ -3147,7 +4058,19 @@ namespace eval ::plugins::GrindAdvisor {
     # by a cached recommendation computed before it.
     proc invalidate_bag_rec_cache {} {
         variable bag_rec_cache
+        variable _usual_cache
+        variable _usual_ready
         set bag_rec_cache {}
+        # v3.33.0: the usual-yield table is rebuilt from the same window.
+        set _usual_cache [dict create]
+        set _usual_ready 0
+        # v3.34.0: and so are the window's counts and the family memo.
+        variable _usual_fetched
+        variable _fam_memo
+        variable _fam_tmemo
+        set _usual_fetched 0
+        set _fam_memo [dict create]
+        set _fam_tmemo [dict create]
     }
 
     # The recommendation for one bag, or {} when that bag has no eligible
@@ -3289,6 +4212,8 @@ namespace eval ::plugins::GrindAdvisor {
 
         # 2. Drop every memoized per-bag recommendation.
         invalidate_bag_rec_cache
+        # v3.32.0: write the profile book's held entries (enabled branch only).
+        _book_persist
 
         # 3. Recompute for the loaded bag. recommendation_for_bag is the
         #    COMPUTE path on purpose: recommendation_for_current_bag would
@@ -3348,14 +4273,18 @@ namespace eval ::plugins::GrindAdvisor {
         # has no bag_key, so it would claim to match every bag and this would
         # hand back the same number forever. That bug shipped in v3.8.0's
         # first build and was reported from the tablet.
+        # v3.35.0: a bag's rec goes through _loaded_cup_rec (a copy with the
+        # loaded cup's line when a ristretto or lungo is loaded); the saved
+        # rec and the bag cache keep the unmodified rec. The empty-key
+        # fallback below is unchanged: no identity, no loaded line.
         if {$ck ne "" && [dict exists $last_recommendation bag_key]} {
             if {[dict get $last_recommendation bag_key] eq $ck} {
-                return $last_recommendation
+                return [_loaded_cup_rec $last_recommendation]
             }
         }
 
         set rec [recommendation_for_bag $ck]
-        if {$rec ne "" && [dict size $rec] > 0} { return $rec }
+        if {$rec ne "" && [dict size $rec] > 0} { return [_loaded_cup_rec $rec] }
 
         # Nothing computable. With no bean identity at all there is no per-bag
         # answer to be had, so fall back to whatever was saved rather than
@@ -3571,6 +4500,14 @@ namespace eval ::plugins::GrindAdvisor {
             set tnorm [expr {$tnorm - ($da - $ds) * $GA_DOSE_SENS}]
             set active 1
         }
+        # v3.37.0: a counted 30 g shot's time, at its set yield, converted
+        # to the usual yield (_counts_converted).
+        if {[_counts_converted $row]} {
+            variable GA_YIELD_OFFSET_G
+            set u [_usual_yield [_dget $row profile]]
+            set tnorm [expr {$tnorm * ($u + $GA_YIELD_OFFSET_G) / double($ys + $GA_YIELD_OFFSET_G)}]
+            set active 1
+        }
         return [list $tnorm $active]
     }
 
@@ -3606,7 +4543,14 @@ namespace eval ::plugins::GrindAdvisor {
         if {$ya eq "" || $ys eq "" || $g eq "" || $t eq ""} { return {} }
         if {$ya < 0 || $ys <= 0} { return {} }
         if {$ys - $ya <= $GA_OUTLIER} { return {} }
-        if {$t < [_forecast_target]} { return {} }
+        # v3.37.0 (final review): a counted 30 g cup ran its course at its
+        # own expected time (about 25 s), not at the usual yield's target.
+        set tmin [_forecast_target]
+        if {[_counts_converted $row]} {
+            set ce [_cup_expect $ys [_usual_yield [_dget $row profile]]]
+            if {$ce ne ""} { set tmin $ce }
+        }
+        if {$t < $tmin} { return {} }
         set short 0
         if {$ya < $GA_CHOKE_YIELD_FRAC * $ys} { set short 1 }
         set ds [_to_float [_dget $row dose]]
@@ -3689,11 +4633,15 @@ namespace eval ::plugins::GrindAdvisor {
         if {$start >= $nrows} { return [dict create shots {} excluded 0] }
         set cur [_shot_from_row [lindex $rows $start]]
         set has_bag [dict exists $cur bag_key]
+        # v3.33.0: variants are skipped (`tk` unused since v3.35.1).
+        set tk ""
+        set from [lrange $rows $start end]
         for {set pos $start} {$pos < $nrows} {incr pos} {
             set r [lindex $rows $pos]
             set sh [_shot_from_row $r]
             if {[dict size $sh] == 0} { continue }
             if {$has_bag && ![_same_bag $cur $sh]} { continue }
+            if {[_variant_skip $r $from $fields [lindex $from 0] tk]} { continue }
             if {[_is_outlier $r]} { incr excluded; continue }
             lassign [_norm_time $r] tnorm active
             if {$tnorm eq ""} { continue }
@@ -3758,12 +4706,54 @@ namespace eval ::plugins::GrindAdvisor {
     # it far outside them is arithmetic, not calibration: the Sure Shot bag
     # was pulled 13 times between 7.5 and 8.2 and the engine answered 4.0.
     #
-    # Returns {value limited}: limited is 1 when the clamp actually bit, so
-    # the caller can say so rather than quietly handing back a different
-    # number than it computed. With fewer than two distinct grinds there is no
-    # range to speak of, and the value passes through untouched.
+    # Returns {value limited widened}: limited is 1 when the clamp actually
+    # bit, so the caller can say so rather than quietly handing back a
+    # different number than it computed; widened is 1 when the clamp used
+    # GA_EXTRAP_WIDE (v3.36.0, below). With fewer than two distinct grinds
+    # there is no range to speak of, and the value passes through untouched.
+    #
+    # v3.36.0 -- the creep (owner 2026-12-20: "build the creep fix"). The
+    # Competicion bag's ideal sat several steps past its range, so every shot
+    # since 11-30 was held to finest - 0.5 (10.2 9.7 9.2 8.7 8.2 7.7), each
+    # still 5-10 s fast. When the newest GA_EXTRAP_STREAK shots each set a new
+    # end of the range toward the ideal AND each missed the target that same
+    # way by more than GA_ON_TARGET_TOL, the bag has walked off its own
+    # evidence on purpose and the hold widens to GA_EXTRAP_WIDE. Backtest
+    # (2026-12-20 pull, closed loop on the 20 trusted bags): 4.93 -> 4.58
+    # mean shots to target; 13 of 316 replay positions move, none at Las
+    # Brumas' 3.x (the 3.6 -> 2.3 jump came from the ladder's run mean,
+    # closed in 3.27.0). This widens the evidence margin, it is not damping.
+    variable GA_EXTRAP_WIDE 1.0
+    variable GA_EXTRAP_STREAK 2
+
+    # How many of the newest shots in a row each set a new end of the range
+    # in direction dir (-1 finer, 1 coarser) and each missed the target that
+    # way (too fast going finer, too slow going coarser).
+    proc _extrap_streak {shots dir} {
+        variable GA_ON_TARGET_TOL
+        set target [_forecast_target]
+        set n [llength $shots]
+        set k 0
+        for {set i 0} {$i < $n - 1} {incr i} {
+            set s [lindex $shots $i]
+            set g [dict get $s grind]
+            set t [dict get $s t_norm]
+            foreach o [lrange $shots [expr {$i + 1}] end] {
+                set og [dict get $o grind]
+                if {$dir < 0 && $og <= $g + 1e-9} { return $k }
+                if {$dir > 0 && $og >= $g - 1e-9} { return $k }
+            }
+            if {$dir < 0 && $t >= $target - $GA_ON_TARGET_TOL} { return $k }
+            if {$dir > 0 && $t <= $target + $GA_ON_TARGET_TOL} { return $k }
+            incr k
+        }
+        return $k
+    }
+
     proc _limit_to_evidence {shots value} {
         variable GA_EXTRAP_MARGIN
+        variable GA_EXTRAP_WIDE
+        variable GA_EXTRAP_STREAK
         set lo ""; set hi ""; set distinct {}
         foreach s $shots {
             if {![dict exists $s grind]} { continue }
@@ -3772,12 +4762,26 @@ namespace eval ::plugins::GrindAdvisor {
             if {$hi eq "" || $g > $hi} { set hi $g }
             if {[lsearch -exact $distinct $g] < 0} { lappend distinct $g }
         }
-        if {[llength $distinct] < 2} { return [list $value 0] }
-        set lo [expr {$lo - $GA_EXTRAP_MARGIN}]
-        set hi [expr {$hi + $GA_EXTRAP_MARGIN}]
-        if {$value < $lo} { return [list $lo 1] }
-        if {$value > $hi} { return [list $hi 1] }
-        return [list $value 0]
+        if {[llength $distinct] < 2} { return [list $value 0 0] }
+        set dir 0
+        if {$value < $lo - $GA_EXTRAP_MARGIN} { set dir -1 }
+        if {$value > $hi + $GA_EXTRAP_MARGIN} { set dir 1 }
+        if {$dir == 0} { return [list $value 0 0] }
+        set margin $GA_EXTRAP_MARGIN
+        set widened 0
+        if {[_extrap_streak $shots $dir] >= $GA_EXTRAP_STREAK} {
+            set margin $GA_EXTRAP_WIDE
+            set widened 1
+        }
+        if {$dir < 0} {
+            set edge [expr {$lo - $margin}]
+            if {$value < $edge} { return [list $edge 1 $widened] }
+        } else {
+            set edge [expr {$hi + $margin}]
+            if {$value > $edge} { return [list $edge 1 $widened] }
+        }
+        # Inside the widened hold: the value stands, nothing was clamped.
+        return [list $value 0 $widened]
     }
 
     # n=1 / n=2 rungs (also the tripped-regression fallback).
@@ -3892,11 +4896,13 @@ namespace eval ::plugins::GrindAdvisor {
         # It can bolt too: a 2-shot slope is allowed down to GA_SLOPE_MIN
         # (0.1 s/grind), and dividing a 5-second error by that asks for a
         # 25-step move.
-        lassign [_limit_to_evidence $shots [expr {$grind + $change}]] want limited
+        lassign [_limit_to_evidence $shots [expr {$grind + $change}]] want limited widened
         set next [_forecast_round $want]
         set fc [dict create method $method next $next m "" b "" r2 "" r2raw "" \
             n $n normalized $normalized predicted_time "" s_per_step $sps reason_core $rc \
             limited $limited]
+        # v3.36.0: only when it happened, so every other dict stays as before.
+        if {$widened} { dict set fc widened 1 }
         # v3.27.0: the averaged run, for the plain words (_forecast_rec copies
         # it into the rec as `same_grind`).
         if {$same >= 2} {
@@ -4017,6 +5023,73 @@ namespace eval ::plugins::GrindAdvisor {
         if {![dict exists $rec choke cur] || [dict get $rec choke cur] ne "1"} { return "" }
         set c [dict get $rec choke]
         return "Choked: only [_num1 [dict get $c yield]] g of [_num1 [dict get $c set_yield]] g in [_num1 [dict get $c time]] s"
+    }
+
+    # v3.33.0: 1 when a rec is about a variant (another set yield on the
+    # usual title, _forecast_rec's new keys) and carries what its words
+    # need; a rec from before 3.33.0 never is.
+    proc _is_cup_rec {rec} {
+        if {[_dget $rec variant] ne "1"} { return 0 }
+        foreach k {cup_yield usual_yield actual target next} {
+            if {[_to_float [_dget $rec $k]] eq ""} { return 0 }
+        }
+        return 1
+    }
+
+    # v3.37.0: at a counted 30 g shot (rec key `counted`), how its cup ran
+    # against its own expected time, in whole seconds: "3 s fast", "2 s
+    # slow", "on target" (within GA_ON_TARGET_TOL); "" for any other rec.
+    # The cup's time is the converted one taken back to its set yield, so
+    # a weighing correction is in it.
+    proc _counted_how {rec} {
+        variable GA_ON_TARGET_TOL
+        variable GA_YIELD_OFFSET_G
+        if {[_dget $rec counted] ne "1"} { return "" }
+        foreach k {cup_yield cup_expect usual_yield counted_as actual next} {
+            if {[_to_float [_dget $rec $k]] eq ""} { return "" }
+        }
+        set y [dict get $rec cup_yield]
+        set t [expr {[dict get $rec counted_as] * ($y + $GA_YIELD_OFFSET_G) \
+            / double([dict get $rec usual_yield] + $GA_YIELD_OFFSET_G)}]
+        set err [expr {[dict get $rec cup_expect] - $t}]
+        if {abs($err) <= $GA_ON_TARGET_TOL} { return "on target" }
+        set s [expr {int(round(abs($err)))}]
+        if {$err > 0} { return "$s s fast" }
+        return "$s s slow"
+    }
+
+    # The cup's words (expected time in whole seconds; tenths only in Why?).
+    #   line   the popup's time line: "15 s for 20 g out (expect about 20
+    #          s): not counted, grind stays 12.6"; outside 15-60 g "45 s
+    #          for 65 g out. Not counted: 28 s is for 38 g out"
+    #   short  the tile: "20 g out, expect about 20 s: not counted" / "Not
+    #          counted: 28 s is for 38 g out"
+    proc _cup_words {rec} {
+        set y [_num1 [dict get $rec cup_yield]]
+        set is "[_num1 [dict get $rec target]] s is for [_num1 [dict get $rec usual_yield]] g out"
+        set head "[_num1 [dict get $rec actual]] s for $y g out"
+        set ce [_to_float [_dget $rec cup_expect]]
+        if {$ce eq ""} {
+            return [dict create line "$head. Not counted: $is" short "Not counted: $is"]
+        }
+        set about [expr {int(round($ce))}]
+        return [dict create \
+            line "$head (expect about $about s): not counted, grind stays [_grind_fmt [dict get $rec next]]" \
+            short "$y g out, expect about $about s: not counted"]
+    }
+
+    # The Why? Cup row's value, "" unless the rec is about a variant.
+    proc _cup_why {rec} {
+        # v3.37.0: a counted 30 g shot: its cup and the time it counted as.
+        if {[_counted_how $rec] ne ""} {
+            return "[_num1 [dict get $rec cup_yield]] g out, expect [format %.1f [dict get $rec cup_expect]] s; counted as [format %.1f [dict get $rec counted_as]] s at [_num1 [dict get $rec usual_yield]] g"
+        }
+        if {![_is_cup_rec $rec]} { return "" }
+        set y [_num1 [dict get $rec cup_yield]]
+        set is "([_num1 [dict get $rec target]] s is for [_num1 [dict get $rec usual_yield]] g out)"
+        set ce [_to_float [_dget $rec cup_expect]]
+        if {$ce eq ""} { return "Not counted: $y g out, no expected time $is" }
+        return "Not counted: $y g out, expect [_num1 $ce] s $is"
     }
 
     # The technical side, for Why? and Calculation details: advice first
@@ -4161,7 +5234,13 @@ namespace eval ::plugins::GrindAdvisor {
         set actual [dict get $rec actual]
         set used $actual
         set adj 0
-        if {[_dget $rec normalized] eq "1"} {
+        # v3.33.0: a variant is judged on nothing (shots[0] is the bag's
+        # previous shot, never this one).
+        set var [_is_cup_rec $rec]
+        # v3.37.0: a counted 30 g shot is told at its own clock time against
+        # its cup's expected time (_counted_how); the move is the fit's.
+        set chow [_counted_how $rec]
+        if {[_dget $rec normalized] eq "1" && !$var && [_dget $rec counted] ne "1"} {
             set s0 {}
             catch { set s0 [lindex [dict get $rec shots] 0] }
             if {[dict exists $s0 t_norm] && [dict exists $s0 t_raw] \
@@ -4181,8 +5260,19 @@ namespace eval ::plugins::GrindAdvisor {
             set sg [dict get $rec same_grind]
         }
         set tgt [_num1 [dict get $rec target]]
-        if {[dict size $sg] > 0} {
+        set cw {}
+        set chead ""
+        if {$var} {
+            set cw [_cup_words $rec]
+            dict set out time_line [dict get $cw line]
+        } elseif {[dict size $sg] > 0} {
+            # v3.37.0 (final review): a counted 30 g shot in a run at one
+            # grind is told by the run's average too (v3.27.0's rule).
             dict set out time_line "[_num1 [dict get $sg mean]] s on average over [dict get $sg count] shots at [_grind_fmt [dict get $sg grind]], against a $tgt s target"
+        } elseif {$chow ne ""} {
+            set chead "[_num1 $actual] s for [_num1 [dict get $rec cup_yield]] g out"
+            set cabout [expr {int(round([dict get $rec cup_expect]))}]
+            dict set out time_line "$chead (expect about $cabout s): $chow, $move"
         } elseif {$adj} {
             dict set out time_line "[_num1 $used] s yield-adjusted against a $tgt s target"
         } else {
@@ -4194,6 +5284,13 @@ namespace eval ::plugins::GrindAdvisor {
         dict set out choke $choke
         if {$choke ne ""} {
             dict set out time_line "$choke, $go"
+        }
+        # v3.36.1 (owner 2026-12-20: 'Say "back to 13.3"'): a not-counted
+        # shot pulled at another grind than the bag's names the bag's grind
+        # ("back to 13.3"), not a move it never measured ("coarser by 0.3").
+        # A choke keeps its words: it sets a real bound on the bag.
+        if {$var && $choke eq "" && abs($delta) >= 0.001} {
+            dict set out move "back to [_grind_fmt $next]"
         }
 
         dict set out reach [_reach_line $rec]
@@ -4225,12 +5322,18 @@ namespace eval ::plugins::GrindAdvisor {
                 }
             }
         }
-        if {[_reach_out $rec]} {
+        # v3.33.0: a variant's tile names the cup (the out-of-reach alert
+        # stays on the popup); a choke still leads.
+        if {[_reach_out $rec] && !$var} {
             dict set out short "$tgt s is out of reach by grind: change dose or yield"
         } elseif {$choke ne ""} {
             dict set out short "$choke, $go"
+        } elseif {$var} {
+            dict set out short [dict get $cw short]
         } elseif {[dict size $sg] > 0} {
             dict set out short "[_num1 [dict get $sg mean]] s average of [dict get $sg count] shots, target $tgt s: $go"
+        } elseif {$chow ne ""} {
+            dict set out short "$chead, expect about $cabout s: $go"
         } elseif {$adj} {
             # v3.19.1: label the adjusted time here too -- next to the LAST
             # SHOT card's clock time a bare 26.2 s reads as a contradiction.
@@ -4292,10 +5395,29 @@ namespace eval ::plugins::GrindAdvisor {
                         return $fb
                     }
 
+                    # GUARD 1b (v3.31.5): a coarser grind never runs slower.
+                    #
+                    # The two checks above test how steep and how tidy the
+                    # line is, never which way it points. White bag on
+                    # 2026-12-01: 12.0 ran 24.7 s, then 11.4 ran 15.0 s and
+                    # 11.0 ran 15.2 s, so three shots fitted +9.55 s/grind at
+                    # R2 0.83 and a shot 13 s fast was told "coarser by 1.5".
+                    # The ladder steps from the last shot toward the target
+                    # only. r2 stays empty: the refused fit's R2 must not
+                    # reach the Curve view's wording.
+                    if {$m > 0} {
+                        set fb [_ladder_small $shots]
+                        dict set fb method regression_untrusted
+                        dict set fb n $n
+                        dict set fb reason_core \
+                            "Shot times got slower as the grind got coarser on this bag (slope [format %+.2f $m] s/grind over $n shots), so the fit was not used"
+                        return $fb
+                    }
+
                     # GUARD 2 (v3.10.0): stay on ground this bag has been
                     # pulled on. See _limit_to_evidence.
                     set ideal [expr {($target - $b) / double($m)}]
-                    lassign [_limit_to_evidence $shots $ideal] want limited
+                    lassign [_limit_to_evidence $shots $ideal] want limited widened
                     set next [_forecast_round $want]
                     set pred [expr {$m*$next + $b}]
                     set regraw [_weighted_regression $shots 0]
@@ -4304,12 +5426,15 @@ namespace eval ::plugins::GrindAdvisor {
                     if {$limited} {
                         append core ", held to the grind range actually tried"
                     }
+                    # v3.36.0: `widened` only when it happened.
+                    set wkey {}
+                    if {$widened} { set wkey [list widened 1] }
                     return [dict create method regression next $next m $m b $b \
                         r2 $r2 r2raw $r2raw n $n \
                         normalized [dict get $reg normalized] \
                         predicted_time $pred s_per_step "" \
                         limited $limited ideal_raw $ideal \
-                        reason_core $core]
+                        reason_core $core {*}$wkey]
                 }
                 set why "slope [format %.2f $m] too flat"
             } else {
@@ -4388,6 +5513,12 @@ namespace eval ::plugins::GrindAdvisor {
         set elig [_bag_forecast_shots $rows $fields $pos]
         set shots [dict get $elig shots]
         set cchoke [_choke_info [lindex $rows $pos]]
+        # v3.33.0: 1 when this shot is a variant (_variant_skip, the test
+        # _bag_forecast_shots just made): it moved nothing, so `next` is the
+        # bag's forecast without it, or its own grind on a bag with no
+        # counted shot yet.
+        set tk ""
+        set cvar [_variant_skip [lindex $rows $pos] [lrange $rows $pos end] $fields [lindex $rows $pos] tk]
         # v3.27.0: 1 when a choke's judged time set the step (Why? says so).
         set cstep 0
         if {[llength $shots] == 0} {
@@ -4407,6 +5538,7 @@ namespace eval ::plugins::GrindAdvisor {
         set grind [dict get $cur grind]
         set actual [dict get $cur duration]
         set target [_forecast_target]
+        if {$cvar && [llength [dict get $elig shots]] == 0} { dict set fc next $grind }
         set next [dict get $fc next]
         # v3.25.0: never hand back a grind that choked on this bag, or
         # anything finer (_choke_info). When the ladder or the fit lands
@@ -4471,6 +5603,9 @@ namespace eval ::plugins::GrindAdvisor {
         # v3.18.0: here, not in _decorate_rec, so History cards, the per-bag
         # recommendation cache and the saved rec all carry it.
         dict set rec reach [_reach $fc $shots $gmin $gmax]
+        # v3.36.0: NEW key, 1 when the evidence hold was widened (Lumen reads
+        # it nowhere; read with dict exists).
+        if {[dict exists $fc widened] && [dict get $fc widened]} { dict set rec widened 1 }
         # v3.25.0: NEW keys (Lumen reads neither; read with dict exists).
         #   choke_floor  the coarsest unrefuted choked grind on this bag
         #   choke        cur 1 when THIS shot choked (then its numbers),
@@ -4503,6 +5638,31 @@ namespace eval ::plugins::GrindAdvisor {
         # ladder averaged a run of shots at one grind (_grind_run).
         if {[dict exists $fc same_grind]} {
             dict set rec same_grind [dict get $fc same_grind]
+        }
+        # v3.33.0: NEW keys at a variant (Lumen reads none; dict exists):
+        #   variant 1, cup_yield (its set yield), cup_expect (seconds that
+        #   cup is expected at, "" outside GA_YIELD_MIN_G..GA_YIELD_MAX_G),
+        #   usual_yield (what the target time is for).
+        if {$cvar} {
+            set crow [lindex $rows $pos]
+            set y [_to_float [_dget $crow set_yield]]
+            set u [_usual_yield [_dget $crow profile]]
+            dict set rec variant 1
+            dict set rec cup_yield $y
+            dict set rec cup_expect [_cup_expect $y $u]
+            dict set rec usual_yield $u
+        } elseif {[_counts_converted [lindex $rows $pos]] && ![_is_outlier [lindex $rows $pos]]} {
+            # v3.37.0: NEW keys at a counted 30 g shot (Lumen reads none;
+            # dict exists): counted 1, counted_as (its converted time), and
+            # the cup keys above, without `variant`.
+            set crow [lindex $rows $pos]
+            set y [_to_float [_dget $crow set_yield]]
+            set u [_usual_yield [_dget $crow profile]]
+            dict set rec counted 1
+            dict set rec counted_as [lindex [_norm_time $crow] 0]
+            dict set rec cup_yield $y
+            dict set rec cup_expect [_cup_expect $y $u]
+            dict set rec usual_yield $u
         }
         return $rec
     }
@@ -6188,6 +7348,9 @@ namespace eval ::plugins::GrindAdvisor {
                 "Method" [_forecast_method_label [_dget $rec method]] \
                 "Bag shots (n)" "[_dget $rec n] eligible[_forecast_excluded_txt $rec]" \
                 "Shot time" "[_fmt_num [dict get $rec actual]]s  (target [_fmt_num [dict get $rec target]]s)"]
+            # v3.33.0: a variant's cup, advice first (_fit_text clips the end).
+            set cupv [_cup_why $rec]
+            if {$cupv ne ""} { lappend rows "Cup" $cupv }
             # v3.19.0: the score left the popup (it shows plain words now).
             if {[dict exists $rec confidence]} {
                 # v3.19.1: the popup's word for the band, not GA's internal
@@ -6727,6 +7890,15 @@ namespace eval ::plugins::GrindAdvisor {
                     }
                     set how "avg [_num1 $am] s: $av"
                 }
+                # v3.33.0: a variant is never fast or slow against the target.
+                if {[_is_cup_rec $rec]} {
+                    set how "[_num1 [dict get $rec cup_yield]] g out, not counted"
+                }
+                # v3.37.0: a counted 30 g shot, against its cup's own time.
+                set chow [_counted_how $rec]
+                if {$chow ne "" && ![dict exists $rec same_grind mean]} {
+                    set how "$chow for [_num1 [dict get $rec cup_yield]] g out"
+                }
                 # v3.25.0: a choke's time is when it was stopped, not slow.
                 if {[_choke_line $rec] ne ""} {
                     set how "choked: [_num1 [dict get $rec choke yield]] g of [_num1 [dict get $rec choke set_yield]] g"
@@ -7144,13 +8316,15 @@ namespace eval ::plugins::GrindAdvisor {
     # Returns {ok 0 summary <error>} or {ok 1 target <t> bags <list>}.
     # bags is newest-first; each entry:
     #   key label bag_values profile n excluded spread stt_txt trusted r2
-    #   newest_ts oldest_ts  + when trusted: m b ideal drift_txt
+    #   newest_ts oldest_ts  + when trusted: m b ideal drift_txt ideal_raw
+    #                          reach_out reach_unassessed reach_untracked
     #                        + when not:     why
     # v3.26.0: onedial 1 (starting_estimate only) reads every grind on
     # today's dial (_recal_onedial) and adds the key `recal`; Bag stats
     # calls it without and sees the dial as recorded, byte for byte.
     proc _bag_data {{onedial 0}} {
         variable GA_REACH_TOL
+        variable GA_R2_MIN
         variable GA_REACH_MIN_GRINDS
         variable GA_ON_TARGET_TOL
         variable GA_FIT_MIN_SHOTS
@@ -7204,7 +8378,10 @@ namespace eval ::plugins::GrindAdvisor {
             set traws {}
             set excluded 0
             set t_first ""
+            # v3.33.0: variants never feed the bag's fit.
+            set tk ""
             foreach r $brows {
+                if {[_variant_skip $r $brows $fields $newest tk]} { continue }
                 if {[_is_outlier $r]} { incr excluded; continue }
                 lassign [_norm_time $r] tnorm active
                 if {$tnorm eq ""} { continue }
@@ -7305,6 +8482,7 @@ namespace eval ::plugins::GrindAdvisor {
                 }
                 dict set bag reach_out 0
                 dict set bag reach_unassessed 0
+                dict set bag reach_untracked 0
                 set miss [_reach_miss $m $raw $rlo $rhi]
                 if {[llength $miss] == 2 && [lindex $miss 1] > $GA_REACH_TOL} {
                     if {[llength $gdistinct] >= $GA_REACH_MIN_GRINDS} {
@@ -7312,6 +8490,19 @@ namespace eval ::plugins::GrindAdvisor {
                     } else {
                         dict set bag reach_unassessed 1
                     }
+                } elseif {[llength $miss] == 2 && ($r2 eq "" || $r2 < $GA_R2_MIN)} {
+                    # v3.31.6: the trend leaves the grinder range but misses
+                    # the target by GA_REACH_TOL or less at its end, so the
+                    # clamped end read as the ideal -- even from a fit whose
+                    # times do not track the grind (the forecast refuses it).
+                    # White bag (The Coffee, Gentle and sweet), 2026-12-05:
+                    # Theil-Sen -0.55 s/grind, R2 0.03 over 4 shots, trend
+                    # ideal -3.07, shown as "0.0 ideal grind", and a new bag
+                    # from that roaster would have started "~0.0". The card
+                    # says "No ideal yet" (v3.18.1's untracked wording) and
+                    # starting_estimate skips the bag. An ideal inside the
+                    # range keeps its number whatever the R2 (unchanged).
+                    dict set bag reach_untracked 1
                 }
                 dict set bag ideal [_clamp_grind $raw]
                 set drift_txt ""
@@ -7389,9 +8580,11 @@ namespace eval ::plugins::GrindAdvisor {
                 # the "" test only guards a future change of the trust gate.
                 set r2b [dict get $bag r2]
                 if {$r2b ne ""} { lappend cap3 "fit R2 [format %.2f $r2b]" }
-                if {[_dget $bag reach_out] eq "1" && ($r2b eq "" || $r2b < $GA_R2_MIN)} {
+                if {([_dget $bag reach_out] eq "1" && ($r2b eq "" || $r2b < $GA_R2_MIN))
+                    || [_dget $bag reach_untracked] eq "1"} {
                     # v3.18.1: never claim "out of reach" from a fit whose times
                     # do not track the grind (the forecast refuses that fit).
+                    # v3.31.6: nor its clamped end as the ideal (_bag_data).
                     dict set card big "No ideal yet" ; dict set card bigsize word ; dict set card bigrole muted
                     dict set card cap "times not tracking grind"
                 } elseif {[_dget $bag reach_unassessed] eq "1"} {
@@ -7730,6 +8923,35 @@ namespace eval ::plugins::GrindAdvisor {
             "Shot window: $GA_FETCH_LIMIT rows" \
             "" \
             "Per-shot input/intermediate trace: see Calculation details."]
+        # v3.32.0: the profile book, sorted by title, then the loaded
+        # profile when it is noted but not saved yet (the Current bag key
+        # line above has just noted it). Every line inside the page's
+        # 115-character wrap width.
+        variable _book_pending
+        variable GA_BOOK_LINE_MAX
+        set book [_book]
+        lappend lines ""
+        if {[dict size $book] == 0} {
+            lappend lines "Profile book: empty (load a profile, then pull a shot or Recalculate)"
+        } else {
+            lappend lines "Profile book ([_plural [dict size $book] profile]):"
+            set rows {}
+            dict for {k e} $book {
+                set t $k
+                if {[_book_is_dict $e] && [dict exists $e title]} { set t [dict get $e title] }
+                lappend rows [list $t [_book_line $k $e]]
+            }
+            foreach r [lsort -dictionary -index 0 $rows] { lappend lines [lindex $r 1] }
+        }
+        if {[dict size $_book_pending] > 0} {
+            set titles {}
+            dict for {k e} $_book_pending { lappend titles [dict get $e title] }
+            set line "Not saved yet (next shot or Recalculate): [join [lsort -dictionary $titles] {, }]"
+            if {[string length $line] > $GA_BOOK_LINE_MAX} {
+                set line "[string range $line 0 [expr {$GA_BOOK_LINE_MAX - 2}]]~"
+            }
+            lappend lines $line
+        }
         return [join $lines "\n"]
     }
 
@@ -8073,7 +9295,12 @@ namespace eval ::dui::pages::GrindAdvisor_settings {
         # second row: the left column ends 64 px above the bottom bar.
         set col_w $L(sec_col_w)
         set c2x $L(sec_col2_x)
-        set shot_h [expr {2 * $L(sec_pad) + $L(sec_title_h) + $L(md) + 3 * $L(row_pitch) - $L(md)}]
+        # v3.35.0: Shot settings is one caption line (conf_step_h) plus an
+        # md gap taller: the caption under the target stepper says which
+        # yield the target time is for (the left column still ends above
+        # the bottom bar).
+        set note_dy [expr {$L(conf_step_h) + $L(md)}]
+        set shot_h [expr {2 * $L(sec_pad) + $L(sec_title_h) + $L(md) + 3 * $L(row_pitch) - $L(md) + $note_dy}]
         set act_h  [expr {2 * $L(sec_pad) + $L(sec_title_h) + $L(md) + 2 * $L(btn_h) + $L(md)}]
         set two_h  [expr {2 * $L(sec_pad) + $L(sec_title_h) + $L(md) + 2 * $L(row_pitch) - $L(md)}]
         set three_h [expr {2 * $L(sec_pad) + $L(sec_title_h) + $L(md) + 3 * $L(row_pitch) - $L(md)}]
@@ -8087,19 +9314,31 @@ namespace eval ::dui::pages::GrindAdvisor_settings {
         set rows_y [::plugins::GrindAdvisor::_sec_card $page sec_shot $lx $y0 $col_w $shot_h "Shot settings"]
         set lab_x [expr {$lx + $L(sec_pad)}]
         set step_x2 [expr {$lx + $col_w - $L(sec_pad)}]
-        set row 0
+        set ry $rows_y
         foreach {key label} {
             target_time "Target shot time (s)"
             grinder_min "Grinder minimum"
             grinder_max "Grinder maximum"
         } {
-            set ry [expr {$rows_y + $row * $L(row_pitch)}]
             dui add dtext $page $lab_x [expr {$ry + $L(btn_h) / 2}] -tags ${key}_label \
                 -text [translate $label] -font $L(font_body) \
                 -width [expr {$step_x2 - $L(step_w) - $L(lg) - $lab_x}] \
                 -fill $L(text_body) -anchor w -justify left
-            ::plugins::GrindAdvisor::_add_stepper $page $key $step_x2 $ry
-            incr row
+            if {$key eq "target_time"} {
+                # v3.35.0: the target stepper also refreshes the caption.
+                ::plugins::GrindAdvisor::_add_stepper $page $key $step_x2 $ry \
+                    [list ::dui::pages::GrindAdvisor_settings::step_target $page] \
+                    [::plugins::GrindAdvisor::_num_text $key]
+                # The caption: md below the stepper, one caption line, the
+                # card's inner width; empty until load / show fill it.
+                dui add dtext $page $lab_x [expr {$ry + $L(btn_h) + $L(md)}] -tags ga_target_note -text "" \
+                    -font $L(font_caption) -width [expr {$col_w - 2 * $L(sec_pad)}] \
+                    -fill $L(text_mut) -anchor nw -justify left
+                set ry [expr {$ry + $note_dy}]
+            } else {
+                ::plugins::GrindAdvisor::_add_stepper $page $key $step_x2 $ry
+            }
+            set ry [expr {$ry + $L(row_pitch)}]
         }
 
         set y0 [expr {$y0 + $shot_h + $L(sec_gap)}]
@@ -8214,6 +9453,7 @@ namespace eval ::dui::pages::GrindAdvisor_settings {
             ::plugins::GrindAdvisor::apply_defaults
             _refresh_texts $page_to_show
             _conf_placeholder $page_to_show
+            _refresh_target_note $page_to_show 0
         }]
     }
 
@@ -8228,6 +9468,21 @@ namespace eval ::dui::pages::GrindAdvisor_settings {
     proc refresh_values {page} {
         _refresh_texts $page
         refresh_confidence $page
+        _refresh_target_note $page
+    }
+
+    # v3.35.0: the caption under the target stepper (_target_note). From
+    # load with may_read 0: the cached usual yields only, so load never
+    # reads SDB; show (refresh_values) fills it after the gauge's read.
+    proc _refresh_target_note {page {may_read 1}} {
+        dui item config $page ga_target_note -text [::plugins::GrindAdvisor::_target_note $may_read]
+    }
+
+    # The target stepper's -/+: the plain step, then the caption follows
+    # the new target time.
+    proc step_target {page dir} {
+        ::plugins::GrindAdvisor::_step $page target_time $dir
+        _refresh_target_note $page
     }
 
     # Everything on the page that needs no database read.
