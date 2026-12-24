@@ -1,7 +1,7 @@
 # Grind Advisor
 
 **Your next grind setting, after every espresso. Never edits your shots, nothing to type.**
-Version 3.37.0 · a plugin for the Decent DE1app · by Blastize
+Version 3.37.1 · a plugin for the Decent DE1app · by Blastize
 
 ![After the shot: the recommended next grind on a glass card over the Lumen home screen](docs/popup_glass.png)
 
@@ -48,7 +48,14 @@ Disable it under Extensions and it stops a moment later (at the app's next idle)
 
 ## Reference
 
-Current plugin version: **v3.37.0**: 30 g shots count. A shot pulled on a
+Current plugin version: **v3.37.1**: a grinder outside the set range. The
+Grinder range setting starts at 0-50; if your dial reads outside it (65, 152),
+the advice used to be cut to the range ("65 -> 50, finer by 15"). Now the end
+of the range your own shots go past is ignored for that bag, so the grind
+moves the right way, and the popup says "Your grinder range is set to 0-50.
+Change it in Grind Advisor." The other end still holds, and nothing changes
+while your grinds are inside the range.
+Previous (v3.37.0): 30 g shots count. A shot pulled on a
 copy of your usual profile (or the yield stepper) at 28-32 g, with a dose
 within 1 g of your usual, now feeds the bag like any shot: its time is
 converted to your usual yield (x (usual + 28) / (30 + 28), so 22 s at 30 g
@@ -628,6 +635,8 @@ ideal lands just past the end of the range (within the 2 s): a well-fitted
 bag shows that end as its ideal, an untracked one never does.
 Such a bag is skipped when a new bag's starting estimate is computed, because
 its only "ideal" is the clamped end of the range.
+Since v3.37.1 an end of the range that the bag's own shots go past is not
+tested at all, here and in the forecast: the setting is wrong, not the bag.
 
 The recommended grind itself does not change. Read-only backtest
 (tools/backtest_reach.py on a copy of shots.db, 2026-10-02): of the 93

@@ -4,6 +4,22 @@ Entries follow the CLAUDE.md doc cap (about 15 lines each; entries that added or
 capability keep their full write-path description). The long pre-trim entries survive in the
 Desktop archive snapshot of each version ("GrindAdvisor Archive/GrindAdvisor vX.Y.Z").
 
+## v3.37.1 (a grinder outside the set range) - 2026-12-24 - TABLET-VERIFIED (verify.sh PASS run 1; log clean; the amber line itself only checked offline, the tablet has no grind outside 0-50)
+
+Base: v3.37.0 (archived, on the tablet). Patch, protocol lane (engine). Review 2026-12-24 finding GA-003.
+- Bug: every answer was clamped to the Grinder range setting (default 0-50): a first shot at 65 got "65 -> 50,
+  finer by 15", a choke at 60 "finer", 152 / 156 / 160 "finer by 110" and "out of reach". Nothing named the range.
+- Rule: a bound that a grind pulled on the bag already breaks is dropped for that bag (no clamp to it, no reach
+  test against it); the other bound holds. `_range_out` / `_open_range` (new) at every caller: forecast rungs,
+  choke floor, `_reach`, Bag stats' ideal and starting_estimate. Judged on what the dial read, never on a grind
+  translated to today's dial.
+- Popup and plain dialog: one amber line, "Your grinder range is set to 0-50. Change it in Grind Advisor."
+  (`_range_line`). New keys only when it happens: rec `range_out`, `plain.range`, bag `range_out`. Lumen reads none.
+- Replay (2026-12-24 history, 325 shots on 29 bags, v3.37.0 archive vs 3.37.1): no line changes.
+- Tests: pass_3.37.1_offline.tcl 61 PASS (v3.37.0 archive fails); pass_3.18.2 COARSE and pass_3.37.0 SAME -> v3.37.0
+  archive. New passes/GrindAdvisor/replay_compare.tcl (read-only, no shot data in it).
+- Safety status: no write added, moved or removed; GA writes only its settings and last_recommendation.tdb.
+
 ## v3.37.0 (30 g shots count, converted to the usual yield) - 2026-12-20 - TABLET-VERIFIED (verify.sh PASS run 1, and run 2 after the final-review fixes; device History p3: 12-13 "29.3 s (4 s slow for 30 g out)" 13.2 coarser by 0.2, 12-12 "28.3 s (4 s slow for 30 g out)" 13.2 finer by 0.1)
 
 Base: v3.36.1 (archived, on the tablet). Minor, protocol lane (engine). Owner 2026-12-20: "Yes, count 30 g now"
