@@ -4,6 +4,21 @@ Entries follow the CLAUDE.md doc cap (about 15 lines each; entries that added or
 capability keep their full write-path description). The long pre-trim entries survive in the
 Desktop archive snapshot of each version ("GrindAdvisor Archive/GrindAdvisor vX.Y.Z").
 
+## v3.37.2 (a choke stopped early) - 2026-12-24 - TABLET-VERIFIED (verify.sh PASS run 1; log clean; the new words only checked offline, no such shot in the history)
+
+Base: v3.37.1 (archived, on the tablet). Patch, protocol lane (engine). Review 2026-12-24 finding GA-001.
+- Bug: a new bag chokes and is stopped at 22 s with 3 g of 38 g. It ended before the target, so it is no choke
+  (3.25.0); `_norm_time` drops the 3 g; the single-shot fallback read 22 s as a fast shot: "finer by 1.0".
+- Rule, only in that fallback (`_stopped_info`, new): the cup was refused as implausible, the shot is no choke and
+  no variant, and its average flow is under GA_STOPPED_FLOW_FRAC 0.25 of set yield / target time. The grind stays;
+  an older choke's floor can still raise it. 14 g at 10 s says finer, 3 g at 34 s is a choke, 0 g (no scale) as before.
+- Words: "Stopped early: 3 g of 38 g, not judged" on the popup, tile, toast and plain dialog, without "check puck
+  prep"; History "22 s (stopped early: 3 g of 38 g)"; a Why? row and a Calculation details line. New rec key
+  `stopped` {time yield set_yield}, only when it happens. Lumen contract unchanged.
+- Replay (2026-12-24 history, 325 shots on 29 bags, v3.37.1 archive vs 3.37.2): no line changes.
+- Tests: pass_3.37.2_offline.tcl 44 PASS (v3.37.1 archive fails); pass_3.37.1 SAME judges its own archive.
+- Safety status: no write added, moved or removed; GA writes only its settings and last_recommendation.tdb.
+
 ## v3.37.1 (a grinder outside the set range) - 2026-12-24 - TABLET-VERIFIED (verify.sh PASS run 1; log clean; the amber line itself only checked offline, the tablet has no grind outside 0-50)
 
 Base: v3.37.0 (archived, on the tablet). Patch, protocol lane (engine). Review 2026-12-24 finding GA-003.

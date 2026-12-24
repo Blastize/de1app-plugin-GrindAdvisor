@@ -1,7 +1,7 @@
 # Grind Advisor
 
 **Your next grind setting, after every espresso. Never edits your shots, nothing to type.**
-Version 3.37.1 · a plugin for the Decent DE1app · by Blastize
+Version 3.37.2 · a plugin for the Decent DE1app · by Blastize
 
 ![After the shot: the recommended next grind on a glass card over the Lumen home screen](docs/popup_glass.png)
 
@@ -48,7 +48,12 @@ Disable it under Extensions and it stops a moment later (at the app's next idle)
 
 ## Reference
 
-Current plugin version: **v3.37.1**: a grinder outside the set range. The
+Current plugin version: **v3.37.2**: a shot stopped early is not judged. When
+the first shot on a bag barely drips and you stop it before your target time
+(3 g of 38 g at 22 s), Grind Advisor used to read a fast shot and say "finer by
+1.0". Now the grind stays and it says "Stopped early: 3 g of 38 g, not judged";
+see "When a shot is stopped early" below.
+Previous (v3.37.1): a grinder outside the set range. The
 Grinder range setting starts at 0-50; if your dial reads outside it (65, 152),
 the advice used to be cut to the range ("65 -> 50, finer by 15"). Now the end
 of the range your own shots go past is ignored for that bag, so the grind
@@ -686,6 +691,22 @@ Read-only backtest (tools/backtest_reach.py on a copy of shots.db pulled
 2026-10-15): all 198 recommendations and 17 Bag stats lines identical to
 3.24.0. Two shots are chokes, Goji at 4.2 and Reshad at 5.5, and the limit
 never had to move a recommendation in your history.
+
+### When a shot is stopped early (v3.37.2)
+
+A choke is only called a choke once the shot has run your target time. Stopped
+before that with almost nothing in the cup, its time says nothing about the
+grind, so on a bag with no other shot to go by the grind stays where it is. The
+popup, Lumen's tile and the toast say "Stopped early: 3 g of 38 g, not judged",
+History "22 s (stopped early: 3 g of 38 g)", and **Why?** has a "Stopped early"
+row.
+
+"Almost nothing" is under a quarter of the flow your target needs: 38 g in 28 s
+is 1.36 g a second, so under 0.34 (6.8 g at 20 s). A fast shot is far above that
+(14 g in 10 s) and still says finer. A cup of 0 g means no scale and is read by
+its time, as before. An older choke on the bag still keeps the next grind
+coarser than itself. For skins: one new key, `stopped` `{time yield set_yield}`,
+only on such a shot.
 
 ### How long a choke counts (v3.27.0)
 

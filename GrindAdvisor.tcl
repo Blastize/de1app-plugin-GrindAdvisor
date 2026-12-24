@@ -4566,6 +4566,38 @@ namespace eval ::plugins::GrindAdvisor {
         return [dict create grind $g time $t yield $ya set_yield $ys]
     }
 
+    # v3.37.2: a shot stopped before the target with almost nothing in the
+    # cup (3 g of 38 g at 22 s, a puck barely letting water through). It is
+    # no choke (_choke_info needs the target time) and _norm_time drops so
+    # small a cup, so its 22 s read as a fast shot: "finer by 1.0".
+    #
+    # Under this share of the average flow the target needs (set yield over
+    # target time) its time says nothing about the grind. A quarter: 3 g at
+    # 22 s is 0.10 and 14 g at 10 s 1.03, and none of the owner's 70 shots
+    # that ran under 22 s would have been under 0.25 if stopped from 10 s
+    # on (2026-12-24 history, weight curves).
+    variable GA_STOPPED_FLOW_FRAC 0.25
+
+    # {} unless the row is such a shot, else {time yield set_yield}. Asked
+    # only by _forecast_rec's single-shot fallback, never of a choke. A cup
+    # of 0 g is a missing scale, not a stopped shot.
+    proc _stopped_info {row} {
+        variable GA_OUTLIER
+        variable GA_STOPPED_FLOW_FRAC
+        set ya [_to_float [_dget $row actual_yield]]
+        set ys [_to_float [_dget $row set_yield]]
+        set t  [_duration_seconds [_dget $row duration]]
+        if {$ya eq "" || $ys eq "" || $t eq ""} { return {} }
+        if {$ya <= 0 || $ys <= 0 || $t <= 0} { return {} }
+        if {$ys - $ya <= $GA_OUTLIER} { return {} }
+        # Only a cup _norm_time refused; a plausible one adjusts the time.
+        set bare $row
+        dict unset bare actual_yield
+        if {[lindex [_norm_time $row] 0] != [lindex [_norm_time $bare] 0]} { return {} }
+        if {$ya / double($t) >= $GA_STOPPED_FLOW_FRAC * $ys / double([_forecast_target])} { return {} }
+        return [dict create time $t yield $ya set_yield $ys]
+    }
+
     # v3.27.0 -- a choke is never "a few seconds slow" (owner 2026-10-16).
     # Goji at 7.9 gave 1.3 g of 38 g when it was stopped at 34.6 s; the
     # first-shot step read that as a 38 g shot 6.6 s slow and answered 9.0,
@@ -5115,6 +5147,19 @@ namespace eval ::plugins::GrindAdvisor {
         return "Not counted: $y g out, expect [_num1 $ce] s $is"
     }
 
+    # v3.37.2: the popup's and the tile's words for a shot stopped early
+    # (_stopped_info), "" for any other rec; then the technical side.
+    proc _stopped_line {rec} {
+        if {![dict exists $rec stopped yield]} { return "" }
+        set c [dict get $rec stopped]
+        return "Stopped early: [_num1 [dict get $c yield]] g of [_num1 [dict get $c set_yield]] g, not judged"
+    }
+    proc _stopped_txt {rec} {
+        if {![dict exists $rec stopped yield]} { return "" }
+        set c [dict get $rec stopped]
+        return "not judged ([_fmt_num [dict get $c yield]]g of [_fmt_num [dict get $c set_yield]]g in [_fmt_num [dict get $c time]]s)"
+    }
+
     # The technical side, for Why? and Calculation details: advice first
     # (_fit_text clips the end of a Why? value), "" without a choke.
     proc _choke_txt {rec} {
@@ -5310,6 +5355,9 @@ namespace eval ::plugins::GrindAdvisor {
         if {$choke ne ""} {
             dict set out time_line "$choke, $go"
         }
+        # v3.37.2: a shot stopped early is judged on nothing.
+        set stop [_stopped_line $rec]
+        if {$stop ne ""} { dict set out time_line $stop }
         # v3.36.1 (owner 2026-12-20: 'Say "back to 13.3"'): a not-counted
         # shot pulled at another grind than the bag's names the bag's grind
         # ("back to 13.3"), not a move it never measured ("coarser by 0.3").
@@ -5323,7 +5371,10 @@ namespace eval ::plugins::GrindAdvisor {
         if {$rline ne ""} { dict set out range $rline }
         # The rule (_channel_warning) is "much faster than the recent shots
         # at about this grind": say that, then the likely cause.
-        if {[dict exists $rec channel_warning]} {
+        # v3.37.2: not of a shot stopped early, whose time says nothing.
+        if {$stop ne ""} {
+            dict set out warning ""
+        } elseif {[dict exists $rec channel_warning]} {
             dict set out warning "Much faster than recent shots at this grind: check puck prep"
         } elseif {[dict size $sg] > 0} {
             # v3.27.0: shots at one grind far apart are the puck, not the
@@ -5355,6 +5406,8 @@ namespace eval ::plugins::GrindAdvisor {
             dict set out short "$tgt s is out of reach by grind: change dose or yield"
         } elseif {$choke ne ""} {
             dict set out short "$choke, $go"
+        } elseif {$stop ne ""} {
+            dict set out short $stop
         } elseif {$var} {
             dict set out short [dict get $cw short]
         } elseif {[dict size $sg] > 0} {
@@ -5551,6 +5604,8 @@ namespace eval ::plugins::GrindAdvisor {
         set cvar [_variant_skip [lindex $rows $pos] [lrange $rows $pos end] $fields [lindex $rows $pos] tk]
         # v3.27.0: 1 when a choke's judged time set the step (Why? says so).
         set cstep 0
+        # v3.37.2: set when the only shot to go by was stopped early.
+        set cstop {}
         if {[llength $shots] == 0} {
             lassign [_norm_time [lindex $rows $pos]] tn ac
             if {$tn eq ""} { set tn [dict get $cur duration]; set ac 0 }
@@ -5560,6 +5615,8 @@ namespace eval ::plugins::GrindAdvisor {
                 set tn [_choke_judged $cchoke]
                 set ac 0
                 set cstep 1
+            } elseif {!$cvar} {
+                set cstop [_stopped_info [lindex $rows $pos]]
             }
             set shots [list [dict create grind [dict get $cur grind] \
                 t_raw [dict get $cur duration] t_norm $tn norm_active $ac]]
@@ -5572,6 +5629,9 @@ namespace eval ::plugins::GrindAdvisor {
         set actual [dict get $cur duration]
         set target [_forecast_target]
         if {$cvar && [llength [dict get $elig shots]] == 0} { dict set fc next $grind }
+        # v3.37.2: a shot stopped early moves nothing (an older choke's floor,
+        # below, still can).
+        if {[dict size $cstop] > 0} { dict set fc next $grind }
         set next [dict get $fc next]
         # v3.25.0: never hand back a grind that choked on this bag, or
         # anything finer (_choke_info). When the ladder or the fit lands
@@ -5639,6 +5699,9 @@ namespace eval ::plugins::GrindAdvisor {
         # v3.37.1: NEW key, the bounds dropped (min / max), only when one was
         # (Lumen reads it nowhere; read with dict exists).
         if {[llength $broken] > 0} { dict set rec range_out $broken }
+        # v3.37.2: NEW key {time yield set_yield}, only at a shot stopped
+        # early (Lumen reads it nowhere; read with dict exists).
+        if {[dict size $cstop] > 0} { dict set rec stopped $cstop }
         # v3.36.0: NEW key, 1 when the evidence hold was widened (Lumen reads
         # it nowhere; read with dict exists).
         if {[dict exists $fc widened] && [dict get $fc widened]} { dict set rec widened 1 }
@@ -7460,6 +7523,8 @@ namespace eval ::plugins::GrindAdvisor {
             # plain "Choked: ..." line).
             set ctxt [_choke_txt $rec]
             if {$ctxt ne ""} { lappend rows "Choke" $ctxt }
+            set stxt [_stopped_txt $rec]
+            if {$stxt ne ""} { lappend rows "Stopped early" $stxt }
             lappend rows "Rounded" "to [_fmt_num [dict get $rec rounding_increment]] \u2192 [_fmt_num [dict get $rec next]]" \
                 "Grinder range" "[_fmt_num [dict get $rec grinder_min]] \u2013 [_fmt_num [dict get $rec grinder_max]]"
             set nrows [expr {[llength $rows] / 2}]
@@ -7968,6 +8033,10 @@ namespace eval ::plugins::GrindAdvisor {
                 # v3.25.0: a choke's time is when it was stopped, not slow.
                 if {[_choke_line $rec] ne ""} {
                     set how "choked: [_num1 [dict get $rec choke yield]] g of [_num1 [dict get $rec choke set_yield]] g"
+                }
+                # v3.37.2: nor is a shot stopped early fast.
+                if {[_stopped_line $rec] ne ""} {
+                    set how "stopped early: [_num1 [dict get $rec stopped yield]] g of [_num1 [dict get $rec stopped set_yield]] g"
                 }
                 if {$adj} {
                     lappend l1 "[_num1 $tu] s yield-adjusted ($how)"
@@ -9130,6 +9199,8 @@ namespace eval ::plugins::GrindAdvisor {
             "Current grind: [_fmt_num [dict get $rec grind]]" \
             "Target time: [_fmt_num [dict get $rec target]]s" \
             "Actual time: [_fmt_num [dict get $rec actual]]s"]
+        set stopped_txt [_stopped_txt $rec]
+        if {$stopped_txt ne ""} { lappend lines "Stopped early: $stopped_txt" }
         if {[dict get $rec method] eq "regression"} {
             lappend lines \
                 "Learned slope m: [_fmt_num [dict get $rec m]] s/grind" \
