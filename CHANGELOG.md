@@ -4,6 +4,22 @@ Entries follow the CLAUDE.md doc cap (about 15 lines each; entries that added or
 capability keep their full write-path description). The long pre-trim entries survive in the
 Desktop archive snapshot of each version ("GrindAdvisor Archive/GrindAdvisor vX.Y.Z").
 
+## v3.38.0 (one dial inside a bag) - 2026-12-24 - TABLET-VERIFIED (verify.sh PASS run 1; log clean; the current bag still 13.6 -> 13.5; the new path only checked offline, no bag spans an entry)
+
+Base: v3.37.2 (archived, on the tablet). Minor, protocol lane (engine). Review 2026-12-24 finding GA-002. The owner was
+asked "After a mid-bag recalibration, should GrindAdvisor read the whole bag on one dial?" and answered 2026-12-24:
+"Yes, one dial". This replaces v3.26.0's "a bag reads the dial as recorded" for bags on both sides of a logged entry.
+- Bug: recalibrate mid-bag by +5, log it, pull at 8.9: old and new numbers were fitted together, "3.5, finer by 5.4".
+- `_bag_on_dial` (new): the judged shot's bag on THAT shot's dial (every logged jump between an older shot and it), for
+  `_forecast_rec`, the channel warning and the confidence. "?" entries are not measured here: only the shots since count.
+  A bag on one side of every entry gets its rows back untouched. The range bounds (3.37.1) still come from the raw dial.
+- New rec key `dial`, only when it happens; Why? row "Dial" (`_dial_txt`). Shown grinds, History, SDB, Bag stats as
+  recorded. Grinder recalibrated: page texts corrected; Save / Remove drop the cached per-bag answers.
+- Replay (2026-12-24 history, 325 shots on 29 bags, v3.37.2 archive vs 3.38.0): no line changes; no bag has shots on both
+  sides of the 27 Sep entry (14 before, 15 after). A made-up entry inside one bag changes that bag's lines only.
+- Tests: pass_3.38.0_offline.tcl 42 PASS (v3.37.2 archive fails); pass_3.26.0's per-shot SAME -> v3.37.2 archive.
+- Safety status: no write added, moved or removed; GA writes only its settings and last_recommendation.tdb.
+
 ## v3.37.2 (a choke stopped early) - 2026-12-24 - TABLET-VERIFIED (verify.sh PASS run 1; log clean; the new words only checked offline, no such shot in the history)
 
 Base: v3.37.1 (archived, on the tablet). Patch, protocol lane (engine). Review 2026-12-24 finding GA-001.

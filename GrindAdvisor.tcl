@@ -2016,7 +2016,7 @@ namespace eval ::plugins::GrindAdvisor {
         if {$db eq "" || $table eq ""} { return [dict create ok 0] }
         set rows [_fetch_recent $db $table $fields $GA_FETCH_LIMIT]
         set rows [_filter_valid_rows $rows $fields]
-        set conf [_calibration_confidence $rows]
+        set conf [_calibration_confidence [dict get [_bag_on_dial $rows 0] rows]]
         # v3.24.0 (F24): the row's next step, from the same rows (display
         # only, like the score). A failure loses only the step.
         set step ""
@@ -2238,6 +2238,8 @@ namespace eval ::plugins::GrindAdvisor {
         # Bag shot number and channel warning are display extras.
         set bag_shot [_bag_shot_count $current $rows $pos]
         if {$bag_shot ne ""} { dict set rec bag_shot $bag_shot }
+        # v3.38.0: on one dial, as the forecast (the count above is the bag's).
+        set rows [dict get [_bag_on_dial $rows $pos] rows]
         set channel_warning [_channel_warning $current $rows [expr {$pos + 1}]]
         if {$channel_warning ne ""} { dict set rec channel_warning $channel_warning }
 
@@ -3655,10 +3657,10 @@ namespace eval ::plugins::GrindAdvisor {
     #  Grinder recalibrated page (Advanced > Shot data) writes it, on Save
     #  and Remove.
     #
-    #  CROSS-BAG USE ONLY: starting_estimate reads the translated copy
-    #  (_bag_data 1). History files, SDB, Bag stats and every within-bag
-    #  fit (the engine's own recommendation for a bag) read the dial as
-    #  recorded; nothing is written back.
+    #  starting_estimate reads the translated copy (_bag_data 1). Since
+    #  v3.38.0 a bag with shots on both sides of an entry is read on one
+    #  dial too, the judged shot's (_bag_on_dial). History, SDB and Bag
+    #  stats show the dial as recorded; nothing is written back.
     #
     #  D = "?": _recal_estimate measures the jump from the bags pulled on
     #  both sides of it. When none can, the shots before it are left out
@@ -4014,6 +4016,93 @@ namespace eval ::plugins::GrindAdvisor {
         dict set out cut $cut
         dict set out cut_keys $cut_keys
         return $out
+    }
+
+    # v3.38.0 (owner 2026-12-24, "Yes, one dial"): the rows as the engine
+    # reads them to judge the shot at `pos`: that shot's bag on THAT shot's
+    # dial (not today's: an old History card pairs its grind with its own
+    # answer). Each older shot of the bag gets every logged jump between it
+    # and the judged one. An entry of unknown size ("?") is not measured
+    # here (the bag itself would be the evidence): the bag's shots before it
+    # are left out. Rows up to `pos`, other bags and undated rows are
+    # returned as given, so `pos` still points at the judged shot. Always
+    # call it with the rows as recorded, never with its own result.
+    #
+    # {rows moved left by}: how many shots moved and were left out, and the
+    # different moves, newest first. moved 0 left 0 = the rows untouched.
+    proc _bag_on_dial {rows pos} {
+        set none [dict create rows $rows moved 0 left 0 by {}]
+        set log [_recal_log $rows]
+        if {[llength $log] == 0} { return $none }
+        set judged [lindex $rows $pos]
+        set ts0 [_dget $judged timestamp]
+        if {![string is integer -strict $ts0]} { return $none }
+        set cut ""
+        set jumps {}
+        foreach e $log {
+            lassign $e c d
+            if {$ts0 <= $c} { break }
+            if {$d eq "?"} {
+                set cut $c
+                set jumps {}
+            } else {
+                lappend jumps $e
+            }
+            set last $c
+        }
+        if {$cut eq "" && [llength $jumps] == 0} { return $none }
+        set cur [_shot_from_row $judged]
+        if {[dict size $cur] == 0} { return $none }
+        # Without a bean the engine takes every row as the bag; so does this.
+        set has_bag [dict exists $cur bag_key]
+        set out [lrange $rows 0 $pos]
+        set moved 0
+        set left 0
+        set by {}
+        foreach r [lrange $rows $pos+1 end] {
+            set ts [_dget $r timestamp]
+            if {![string is integer -strict $ts] || $ts > $last \
+                    || ($has_bag && [_bag_key $r] ne [dict get $cur bag_key])} {
+                lappend out $r
+                continue
+            }
+            if {$cut ne "" && $ts <= $cut} {
+                incr left
+                continue
+            }
+            set add 0.0
+            foreach e $jumps {
+                if {$ts <= [lindex $e 0]} { set add [expr {$add + [lindex $e 1]}] }
+            }
+            set g [_to_float [_dget $r grind]]
+            if {$g ne "" && abs($add) > 1e-9} {
+                dict set r grind [expr {round(($g + $add) * 1e6) / 1e6}]
+                incr moved
+                set a [format %+.1f $add]
+                if {$a ni $by} { lappend by $a }
+            }
+            lappend out $r
+        }
+        if {$moved == 0 && $left == 0} { return $none }
+        return [dict create rows $out moved $moved left $left by $by]
+    }
+
+    # Why?'s Dial row and Calculation details, "" for a bag on one dial.
+    proc _dial_txt {rec} {
+        if {![dict exists $rec dial moved]} { return "" }
+        set d [dict get $rec dial]
+        set out {}
+        set why "grinder recalibrated"
+        if {[dict get $d moved] > 0} {
+            lappend out "[_plural [dict get $d moved] {older shot}] read [join [dict get $d by] { / }]"
+        }
+        if {[dict get $d left] > 0} {
+            set w "[_plural [dict get $d left] {older shot}] left out"
+            if {[llength $out] > 0} { set w "[dict get $d left] left out" }
+            lappend out $w
+            set why "recalibrated, jump unknown"
+        }
+        return "[join $out {, }] ($why)"
     }
 
     # One plain sentence per recalibration in force, "" with none.
@@ -5593,7 +5682,17 @@ namespace eval ::plugins::GrindAdvisor {
         variable GA_ON_TARGET_TOL
         set cur [_shot_from_row [lindex $rows $pos]]
         if {[dict size $cur] == 0} { return {} }
+        # v3.38.0: a bag pulled on both sides of a logged recalibration is
+        # read on this shot's dial. The range bounds (v3.37.1) are still
+        # judged on what the dial read, so they come from the rows as given.
+        set dial [_bag_on_dial $rows $pos]
+        set twodials [expr {[dict get $dial moved] > 0 || [dict get $dial left] > 0}]
+        if {$twodials} {
+            set broken [_dget [_bag_forecast_shots $rows $fields $pos] range_out]
+            set rows [dict get $dial rows]
+        }
         set elig [_bag_forecast_shots $rows $fields $pos]
+        if {!$twodials} { set broken [_dget $elig range_out] }
         set shots [dict get $elig shots]
         set cchoke [_choke_info [lindex $rows $pos]]
         # v3.33.0: 1 when this shot is a variant (_variant_skip, the test
@@ -5622,7 +5721,6 @@ namespace eval ::plugins::GrindAdvisor {
                 t_raw [dict get $cur duration] t_norm $tn norm_active $ac]]
         }
         # v3.37.1: the range without the bounds this bag's own grinds break.
-        set broken [_dget $elig range_out]
         set range [_open_range $broken]
         set fc [_compute_forecast $shots $range]
         set grind [dict get $cur grind]
@@ -5699,6 +5797,12 @@ namespace eval ::plugins::GrindAdvisor {
         # v3.37.1: NEW key, the bounds dropped (min / max), only when one was
         # (Lumen reads it nowhere; read with dict exists).
         if {[llength $broken] > 0} { dict set rec range_out $broken }
+        # v3.38.0: NEW key {moved left by}, only when the bag was read on one
+        # dial (Lumen reads it nowhere; read with dict exists).
+        if {$twodials} {
+            dict unset dial rows
+            dict set rec dial $dial
+        }
         # v3.37.2: NEW key {time yield set_yield}, only at a shot stopped
         # early (Lumen reads it nowhere; read with dict exists).
         if {[dict size $cstop] > 0} { dict set rec stopped $cstop }
@@ -7525,6 +7629,8 @@ namespace eval ::plugins::GrindAdvisor {
             if {$ctxt ne ""} { lappend rows "Choke" $ctxt }
             set stxt [_stopped_txt $rec]
             if {$stxt ne ""} { lappend rows "Stopped early" $stxt }
+            set dtxt [_dial_txt $rec]
+            if {$dtxt ne ""} { lappend rows "Dial" $dtxt }
             lappend rows "Rounded" "to [_fmt_num [dict get $rec rounding_increment]] \u2192 [_fmt_num [dict get $rec next]]" \
                 "Grinder range" "[_fmt_num [dict get $rec grinder_min]] \u2013 [_fmt_num [dict get $rec grinder_max]]"
             set nrows [expr {[llength $rows] / 2}]
@@ -7958,12 +8064,14 @@ namespace eval ::plugins::GrindAdvisor {
             set rec [_forecast_rec $rows $fields $pos]
             set bag_shot [_bag_shot_count $current $rows $pos]
             if {$bag_shot ne ""} { dict set rec bag_shot $bag_shot }
-            set warning [_channel_warning $current $rows [expr {$pos + 1}]]
+            # v3.38.0: the warning and the confidence on one dial, as the popup.
+            set drows [dict get [_bag_on_dial $rows $pos] rows]
+            set warning [_channel_warning $current $drows [expr {$pos + 1}]]
             if {$warning ne ""} { dict set rec channel_warning $warning }
             # The confidence that shot's popup showed (as _decorate_rec,
             # display only): the plain reason in l3, read only when shown.
             if {[_setting history_show_reason 1]} {
-                set conf [_calibration_confidence [lrange $rows $pos end]]
+                set conf [_calibration_confidence [lrange $drows $pos end]]
                 if {[dict get $conf ok]} { dict set rec confidence_band [dict get $conf band] }
             }
 
@@ -9201,6 +9309,8 @@ namespace eval ::plugins::GrindAdvisor {
             "Actual time: [_fmt_num [dict get $rec actual]]s"]
         set stopped_txt [_stopped_txt $rec]
         if {$stopped_txt ne ""} { lappend lines "Stopped early: $stopped_txt" }
+        set dial_txt [_dial_txt $rec]
+        if {$dial_txt ne ""} { lappend lines "Dial: $dial_txt" }
         if {[dict get $rec method] eq "regression"} {
             lappend lines \
                 "Learned slope m: [_fmt_num [dict get $rec m]] s/grind" \
@@ -10785,10 +10895,10 @@ namespace eval ::dui::pages::GrindAdvisor_recal {
         variable draft_clock
         variable shots
         if {$draft_unsure} {
-            return [translate "Not sure: Grind Advisor measures the jump from a bag pulled on both dials. Without one, it leaves the older bags out of new-bag starts."]
+            return [translate "Not sure: for new-bag starts, Grind Advisor measures the jump from a bag pulled on both dials, or leaves the older bags out. A bag pulled on both dials goes by its newer shots only."]
         }
         if {$draft_d == 0} {
-            return [translate "Set how far the numbers moved: the new reading minus the old one for the same grind. Only new-bag starts use this; your shot history is not changed."]
+            return [translate "Set how far the numbers moved: the new reading minus the old one for the same grind. New-bag starts and bags pulled on both dials use this; your shot history is not changed."]
         }
         set g 3.0
         lassign [_index_of $draft_clock] idx exact
@@ -10797,7 +10907,7 @@ namespace eval ::dui::pages::GrindAdvisor_recal {
             if {$v ne ""} { set g $v }
         }
         set g_new [expr {round(($g + $draft_d) * 10) / 10.0}]
-        return "[_d_text]: a shot at [::plugins::GrindAdvisor::_grind_fmt $g] on the old dial counts as [::plugins::GrindAdvisor::_grind_fmt $g_new] on today's dial. [translate {Only new-bag starts use this; your shot history is not changed.}]"
+        return "[_d_text]: a shot at [::plugins::GrindAdvisor::_grind_fmt $g] on the old dial counts as [::plugins::GrindAdvisor::_grind_fmt $g_new] on today's dial. [translate {New-bag starts and bags pulled on both dials use this; your shot history is not changed.}]"
     }
 
     # A virtual width (2560 basis) in physical pixels, for _fit_text.
@@ -10967,6 +11077,8 @@ namespace eval ::dui::pages::GrindAdvisor_recal {
         variable slot
         set ::plugins::GrindAdvisor::settings(grinder_recal) [lsort -integer -index 0 $new]
         ::plugins::GrindAdvisor::save_settings
+        # v3.38.0: a bag's own answer depends on the log now.
+        ::plugins::GrindAdvisor::invalidate_bag_rec_cache
         set log [::plugins::GrindAdvisor::_recal_entries]
         set slot [llength $log]
         set i 0
@@ -10992,7 +11104,7 @@ namespace eval ::dui::pages::GrindAdvisor_recal {
         _store $new [lindex $e 0]
         catch { msg "GrindAdvisor: grinder recalibration saved: $e (log now: $log)" }
         _load_slot
-        set msg_txt [translate "Saved. New bags now start on today's dial."]
+        set msg_txt [translate "Saved. New bags start on today's dial; a bag in use is read on it from its next shot."]
         _paint
     }
 

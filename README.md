@@ -1,7 +1,7 @@
 # Grind Advisor
 
 **Your next grind setting, after every espresso. Never edits your shots, nothing to type.**
-Version 3.37.2 · a plugin for the Decent DE1app · by Blastize
+Version 3.38.0 · a plugin for the Decent DE1app · by Blastize
 
 ![After the shot: the recommended next grind on a glass card over the Lumen home screen](docs/popup_glass.png)
 
@@ -48,7 +48,13 @@ Disable it under Extensions and it stops a moment later (at the app's next idle)
 
 ## Reference
 
-Current plugin version: **v3.37.2**: a shot stopped early is not judged. When
+Current plugin version: **v3.38.0**: one dial inside a bag. Recalibrate the
+grinder in the middle of a bag, log it under Advanced > Grinder recalibrated,
+and the bag's older shots are now read on the dial of the shot being judged.
+Before, old and new numbers were fitted together: after a +5 jump a shot at 8.9
+could be told "3.5, finer by 5.4". History keeps every grind as you pulled it;
+see "After a grinder recalibration" below.
+Previous (v3.37.2): a shot stopped early is not judged. When
 the first shot on a bag barely drips and you stop it before your target time
 (3 g of 38 g at 22 s), Grind Advisor used to read a fast shot and say "finer by
 1.0". Now the grind stays and it says "Stopped early: 3 g of 38 g, not judged";
@@ -785,10 +791,19 @@ choked). Log the recalibration instead:
   tap; **Back** saves nothing. The pager steps through the logged entries and
   a new one.
 
-What it changes: only the new-bag starting estimate. Every shot up to the
-logged one counts with the jump added (`g + D` for every recalibration after
-the shot); History, Bag stats, SDB, your `.shot` files and every bag's own
-recommendation read the dial as recorded. With **Not sure**, Grind Advisor
+What it changes: the new-bag starting estimate and, since v3.38.0, the
+recommendation of a bag pulled on both dials. For a new bag's start every shot
+up to the logged one counts with the jump added (`g + D` for every
+recalibration after the shot). A bag with shots on both sides is read on the
+dial of the shot being judged: its older shots get the jumps between them and
+that shot, on the popup, Lumen's tile and that shot's History card. **Why?**
+then has a "Dial" row ("5 older shots read +5.0 (grinder recalibrated)"), and
+the popup follows from the next shot after you save an entry. With **Not sure**
+such a bag goes by its shots since the recalibration only. Nothing changes for
+a bag wholly on one side. History, Bag stats, SDB and your `.shot` files show
+the dial as recorded, so Bag stats still draws such a bag on both dials.
+
+For a new bag's start, with **Not sure**, Grind Advisor
 measures the jump from bags you pulled on both sides of it (a common-slope
 fit, gushers, plateau pairs, outliers and chokes left out; the median over
 those bags); when there is none, it leaves the older bags out, and if nothing
